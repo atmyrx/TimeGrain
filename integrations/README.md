@@ -33,14 +33,14 @@
 
 ### 安装步骤
 
-1. 将目录复制到 VCPChat 插件目录（按上游惯例默认提供 `plugin-manifest.json.block` 禁用态）：
+1. 将目录复制到 VCPChat 插件目录（与本机运行态一致，随包提供 `plugin-manifest.json`，未启用后端时自动静默隐藏）：
 
    ```text
    integrations/vcpchat-plugin/AgentSoulSideCard/
      → VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
    ```
 
-2. 打开 **VCP 插件管理器 → Renderer 渲染层插件**，启用 **「岁月有痕 · 右侧栏心境名牌」**（或将 `plugin-manifest.json.block` 重命名为 `plugin-manifest.json`），然后重启或刷新 VCPChat 客户端。
+2. 重启或刷新 VCPChat 客户端。如需随时停用，可在 **VCP 插件管理器 → Renderer 渲染层插件** 中关闭（会自动重命名为 `plugin-manifest.json.block`）；若合入 VCPChat 主仓库且上游要求默认关闭，在对应 PR 中改为 `.block` 即可。
 3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 AgentSoul 8.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/agentsoul/status` 拉取状态，并在不可用时自动隐藏。
 4. 插件同时向官方 `window.VCPContributions.commands` 注册 `agentsoul.open-cockpit` 命令（卸载时自动注销）。
 

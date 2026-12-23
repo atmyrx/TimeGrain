@@ -1050,7 +1050,7 @@ AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据
 
 如果你日常主要在 VCPChat 中与成员对话，还可以搭配零侵入的前端伴侣插件 `AgentSoulSideCard`（位于 `VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/`）。
 
-它以原生 `renderer` 插件形式挂载在右侧栏首页「工具」区上方，无需修改 VCPChat 核心源码，统一受 VCP 插件管理器开关管制（随包默认以 `.block` 禁用态提供，启用后加载），也不用每次切回管理后台查看状态：
+它以原生 `renderer` 插件形式挂载在右侧栏首页「工具」区上方，无需修改 VCPChat 核心源码，统一受 VCP 插件管理器开关管制（随包与本机一致采用 `plugin-manifest.json`，后端未启用时自动静默隐藏；若合入 VCPChat 主仓库且要求默认关闭，改为 `.block` 即可），也不用每次切回管理后台查看状态：
 
 - **侧栏内联星盘**：随当前聊天成员自动切换，支持 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷预览余韵变化，并展示活跃心境与近期牵挂。
 - **窗内全息星舱**：点击左上角光球或星盘右下角「星舱」按钮，即可在聊天窗口内展开双栏星盘视图，切换屋里其他成员或一键深链直达对应管理端页面。
@@ -1276,7 +1276,7 @@ VCPToolBox/AdminPanel-Vue/src/
 
 ```text
 VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
-├── plugin-manifest.json.block   # 默认禁用，在插件管理器启用后变为 .json
+├── plugin-manifest.json         # 与本机一致；在插件管理器停用后变为 .block
 ├── README.md
 ├── plugin.css
 └── plugin.js
@@ -1293,7 +1293,7 @@ integrations/
 │       ├── components/dashboard/contrib/AgentSoulCard.vue
 │       └── views/AgentSoulManager.vue
 └── vcpchat-plugin/AgentSoulSideCard/
-    ├── plugin-manifest.json.block
+    ├── plugin-manifest.json
     ├── README.md
     ├── plugin.css
     └── plugin.js

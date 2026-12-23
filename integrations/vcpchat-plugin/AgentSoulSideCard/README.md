@@ -13,7 +13,7 @@ VCPChat 原生 `renderer` 前端伴侣插件，配合 `VCPToolBox` 的 **AgentSo
 
 ## 启停方式
 
-上游默认以 `plugin-manifest.json.block`（禁用）随包提供；在 VCP 插件管理器中开启（或将 `plugin-manifest.json.block` 重命名为 `plugin-manifest.json`），刷新或重启 VCPChat 即可生效。
+默认随包提供 `plugin-manifest.json`（与本机运行态一致，未连接 AgentSoul 后端时自动静默隐藏）。如需停用，可在 **VCP 插件管理器 → Renderer 渲染层插件** 中一键关闭（会自动重命名为 `plugin-manifest.json.block`），刷新或重启 VCPChat 即可生效。若合入 VCPChat 主仓库且上游要求默认关闭，在对应 PR 中将清单改名为 `plugin-manifest.json.block` 即可。
 
 ## 作者
 
