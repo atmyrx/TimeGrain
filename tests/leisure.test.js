@@ -816,3 +816,88 @@ test('new user zero-agent overview starts empty, shows card after onboard, and h
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('countGlobalLeisureToday counts only automatic floor/continuation wakeups and excludes manual, autonomous, and error logs', async () => {
+  let now = new Date(2026, 11, 22, 14, 0, 0).getTime();
+  const store = openSoulDb(':memory:', { clock: () => now });
+  let dispatcherMode = 'manual_self_record';
+
+  const engine = createLeisureEngine({
+    store,
+    clock: () => now,
+    availableToolsOverride: [],
+    dispatcher: async ({ agentId }) => {
+      if (dispatcherMode === 'manual_self_record') {
+        await createSoulToolHandler({ store, clock: () => now }).processToolCall({
+          agentName: agentId,
+          command: 'leisure',
+          action: 'record',
+          mode: 'explore',
+          summary: '手动试跑内自记一条'
+        });
+      } else if (dispatcherMode === 'floor_self_record') {
+        store.recordLeisureRun({
+          agentId,
+          triggerKind: 'autonomous',
+          mode: 'explore',
+          summary: '自动唤醒内自记一条',
+          status: 'explored',
+          now
+        });
+      }
+      return { status: 'success', result: 'ok' };
+    },
+    config: {
+      enabled: true,
+      floorEnabled: true,
+      floorHours: 48,
+      wakeCooldownHours: 24,
+      maxDailyGlobal: 2,
+      busyChatMinutes: 15,
+      quietStart: '23:00',
+      quietEnd: '08:30',
+      shareEnabled: false
+    }
+  });
+
+  try {
+    store.ensureMeta('慈珩', now);
+    store.ensureMeta('瑶序', now);
+
+    // 1. Manual run that also records an autonomous log inside the same session -> 2 rows, 0 auto quota used
+    const manual = await engine.runAgentLeisure('慈珩', { triggerKind: 'manual', force: true, now });
+    assert.equal(manual.status, 'explored');
+    assert.equal(store.listLeisureLogs('慈珩').length, 2);
+    assert.equal(store.countGlobalLeisureToday(now), 0);
+    const tickAfterManual = await engine.evaluateTick(now);
+    assert.notEqual(tickAfterManual.status, 'global_daily_cap');
+
+    // 2. Floor error log must not consume daily auto quota
+    store.recordLeisureRun({
+      agentId: '瑶序',
+      triggerKind: 'floor',
+      mode: 'rest',
+      summary: '模拟唤醒失败',
+      status: 'error',
+      error: 'network_timeout',
+      now
+    });
+    assert.equal(store.countGlobalLeisureToday(now), 0);
+
+    // 3. Real floor wakeup that also writes an autonomous record -> counts as 1 (not 2)
+    dispatcherMode = 'floor_self_record';
+    const floorRun = await engine.runAgentLeisure('慈珩', { triggerKind: 'floor', force: true, now });
+    assert.equal(floorRun.status, 'explored');
+    assert.equal(store.countGlobalLeisureToday(now), 1);
+
+    // 4. Continuation wakeup consumes the 2nd slot -> next tick hits global_daily_cap
+    dispatcherMode = 'plain';
+    const contRun = await engine.runAgentLeisure('瑶序', { triggerKind: 'continuation', force: true, now });
+    assert.equal(contRun.status, 'rest');
+    assert.equal(store.countGlobalLeisureToday(now), 2);
+    const cappedTick = await engine.evaluateTick(now);
+    assert.equal(cappedTick.status, 'global_daily_cap');
+  } finally {
+    store.close();
+  }
+});

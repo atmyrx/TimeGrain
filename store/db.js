@@ -690,7 +690,9 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     const start = dayStartMs(now);
     return db.prepare(`
       SELECT COUNT(*) AS n FROM leisure_logs
-      WHERE created_at >= ? AND status IN ('ok', 'rest', 'explored', 'created', 'shared', 'unknown')
+      WHERE created_at >= ?
+        AND trigger_kind IN ('floor', 'continuation')
+        AND status IN ('ok', 'rest', 'explored', 'created', 'shared', 'unknown')
     `).get(start).n;
   }
 
