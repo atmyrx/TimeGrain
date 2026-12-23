@@ -482,7 +482,7 @@ function buildAstrolabeNodes(records, now = Date.now(), maxStars = 6) {
     const initAtNow = row.started_at !== undefined || row.startedAt !== undefined
       ? intensityAt(row, now)
       : clamp01(row.intensity ?? row.initial_strength ?? row.initialStrength, 0);
-    if (initAtNow < 0.08) continue;
+    if (initAtNow < 0.10) continue;
     const label = String(row.mood_label ?? row.moodLabel ?? row.kind ?? '心境').trim() || '心境';
     const coords = inferAffectCoords(label, row.valence, row.arousal, row.kind);
     const hlMs = Number(row.half_life_ms ?? row.halfLifeMs);

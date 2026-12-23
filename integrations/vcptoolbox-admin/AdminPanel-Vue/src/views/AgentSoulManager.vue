@@ -683,7 +683,7 @@ const activeInterestsCount = computed(
 );
 
 const moodHintLabel = computed(() => {
-  const hint = detail.value?.multimodal.warmthHint;
+  const hint = liveMoodTelemetry.value.warmthHint;
   if (hint === "warm") return "温热明亮";
   if (hint === "soft_concerned") return "轻声牵挂";
   if (hint === "calm") return "宁静安稳";
@@ -778,7 +778,7 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
       const base = Number(row.initial_strength || 0) * Math.pow(0.5, elapsedMs / halfLifeMs);
       const factor = row.status === "active" ? 1 : Number(row.residual_factor ?? 0.2);
       const valNow = Math.max(0, Math.min(1, base * factor));
-      if (valNow < 0.08) continue;
+      if (valNow < 0.10) continue;
       const label = row.mood_label || row.kind || "心境";
       const coords = inferClientMoodCoords(label, row.valence, row.arousal, row.kind);
       candidates.push({
@@ -796,7 +796,7 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
   } else {
     const fallbackViews = [...(detail.value?.affects.active ?? []), ...(detail.value?.affects.echo ?? [])];
     for (const v of fallbackViews) {
-      if (v.intensity < 0.08) continue;
+      if (v.intensity < 0.10) continue;
       const coords = inferClientMoodCoords(v.moodLabel, v.valence, v.arousal, v.kind);
       candidates.push({
         id: v.id,
@@ -896,8 +896,8 @@ const focusedAstrolabeItem = computed(() => {
   const activeCount = ranked.filter((x) => x.v >= 0.30).length;
   const echoCount = ranked.filter((x) => x.v >= 0.10 && x.v < 0.30).length;
   const totalW = ranked.reduce((s, x) => s + x.v, 0) || 1;
-  const avgValence = ranked.reduce((s, x) => s + x.a.valence * x.v, 0) / totalW;
-  const avgArousal = ranked.reduce((s, x) => s + x.a.arousal * x.v, 0) / totalW;
+  const avgValence = Number((ranked.reduce((s, x) => s + x.a.valence * x.v, 0) / totalW).toFixed(2));
+  const avgArousal = Number((ranked.reduce((s, x) => s + x.a.arousal * x.v, 0) / totalW).toFixed(2));
   return {
     item,
     val,
@@ -910,7 +910,7 @@ const focusedAstrolabeItem = computed(() => {
     avgValence,
     avgArousal,
     quadrant: describeMoodQuadrant(avgValence, avgArousal),
-    leadColor: ranked[0].v >= 0.08 ? ranked[0].a.color : "#64748b",
+    leadColor: ranked[0].v >= 0.10 ? ranked[0].a.color : "#64748b",
   };
 });
 
@@ -920,19 +920,22 @@ const liveMoodTelemetry = computed(() => {
     const hrs = activeTab.value === "mood" ? astrolabeHours.value : 0;
     const weights = items.map((a) => ({ a, v: astrolabeValAt(a, hrs) }));
     const totalW = weights.reduce((s, x) => s + x.v, 0);
-    const valence = totalW > 0.001
-      ? weights.reduce((s, x) => s + x.a.valence * x.v, 0) / totalW
-      : 0;
-    const arousal = totalW > 0.001
-      ? weights.reduce((s, x) => s + x.a.arousal * x.v, 0) / totalW
-      : 0.3;
-    const warmthHint = totalW <= 0.001
-      ? "neutral"
-      : valence > 0.25
-        ? "warm"
-        : valence < -0.25
-          ? "soft_concerned"
-          : "calm";
+    if (totalW <= 0.001) {
+      return {
+        valence: 0,
+        arousal: 0.3,
+        warmthHint: "neutral",
+        quadrant: { title: "心境平和", axisHint: "暂无显著波动 · 心绪安然", tone: "pill-tag" },
+        isProjected: activeTab.value === "mood" && hrs > 0.05,
+      };
+    }
+    const valence = Number((weights.reduce((s, x) => s + x.a.valence * x.v, 0) / totalW).toFixed(2));
+    const arousal = Number((weights.reduce((s, x) => s + x.a.arousal * x.v, 0) / totalW).toFixed(2));
+    const warmthHint = valence > 0.25
+      ? "warm"
+      : valence < -0.25
+        ? "soft_concerned"
+        : "calm";
     return {
       valence,
       arousal,
@@ -942,12 +945,21 @@ const liveMoodTelemetry = computed(() => {
     };
   }
   const mm = detail.value?.multimodal;
-  const valence = mm ? mm.valence : 0;
-  const arousal = mm ? mm.arousal : 0.3;
+  if (!mm || mm.intensity <= 0.05 || mm.dominantMood === "平静") {
+    return {
+      valence: 0,
+      arousal: 0.3,
+      warmthHint: "neutral",
+      quadrant: { title: "心境平和", axisHint: "暂无显著波动 · 心绪安然", tone: "pill-tag" },
+      isProjected: false,
+    };
+  }
+  const valence = Number(mm.valence.toFixed(2));
+  const arousal = Number(mm.arousal.toFixed(2));
   return {
     valence,
     arousal,
-    warmthHint: mm?.warmthHint || "neutral",
+    warmthHint: mm.warmthHint || "neutral",
     quadrant: describeMoodQuadrant(valence, arousal),
     isProjected: false,
   };
@@ -2686,7 +2698,7 @@ onUnmounted(() => {
         <div class="agent-bar-info">
           <div class="agent-name-row">
             <h2>{{ detail.agentId }}</h2>
-            <span class="pill-tag pill-accent">{{ detail.multimodal.dominantMood }} · {{ moodHintLabel }}</span>
+            <span class="pill-tag pill-accent">{{ astrolabeItems[0]?.label || detail.multimodal.dominantMood }} · {{ moodHintLabel }}</span>
           </div>
           <span class="muted">
             累计 {{ detail.meta.turnCount }} 轮 · 上次来聊：{{ formatTime(detail.meta.lastUserAt) }}

@@ -381,7 +381,7 @@
             } else {
                 initAtNow = Math.max(0, Math.min(1, Number(row.initAtNow ?? row.intensity ?? row.initial_strength) || 0));
             }
-            if (initAtNow < 0.08) continue;
+            if (initAtNow < 0.10) continue;
             const moodLabel = String(row.mood_label || row.moodLabel || row.label || row.kind || '心境').trim() || '心境';
             const coords = inferClientMoodCoords(moodLabel, row.valence, row.arousal, row.kind);
             const hlMs = Number(row.half_life_ms);
@@ -481,12 +481,12 @@
     }
 
     function quadrantLabel(mm) {
-        if (mm.dominantMood === '平静' && mm.intensity <= 0.05) return '平和';
+        if ((mm.dominantMood === '平静' && mm.intensity <= 0.05) || mm.intensity <= 0) return '心境平和';
         if (Math.abs(mm.valence) < 0.12 && Math.abs(mm.arousal - 0.45) < 0.12) return '澄明平衡';
-        if (mm.valence >= 0 && mm.arousal >= 0.5) return '欢喜·激荡';
-        if (mm.valence >= 0 && mm.arousal < 0.5) return '温润·安宁';
-        if (mm.valence < 0 && mm.arousal >= 0.5) return '紧绷·焦灼';
-        return '低回·牵挂';
+        if (mm.valence >= 0 && mm.arousal >= 0.5) return '欢喜 · 激荡';
+        if (mm.valence >= 0 && mm.arousal < 0.5) return '温润 · 安宁';
+        if (mm.valence < 0 && mm.arousal >= 0.5) return '紧绷 · 焦灼';
+        return '低回 · 牵挂';
     }
 
     function affectColor(item) {
@@ -823,11 +823,10 @@
 
                     if (rawFocus) {
                         let f = null;
-                        // Pre-restart compatibility: if running backend lacks `astrolabe` and truncated active list at 5,
+                        // Pre-restart compatibility: if running backend lacks `astrolabe`,
                         // pull the full raw affect list from admin endpoint when Basic Auth is available.
                         const lacksAstro = !Array.isArray(rawFocus.affects?.astrolabe);
-                        const maybeTruncated = (rawFocus.affects?.active?.length || 0) >= 5;
-                        if (lacksAstro && maybeTruncated) {
+                        if (lacksAstro) {
                             const basic = await loadForumAuth();
                             if (basic) {
                                 const detRes = await fetchJsonWithTimeout(
