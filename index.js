@@ -15,6 +15,7 @@ const { createEventHooks } = require('./services/event-hooks');
 const { createReflector } = require('./services/reflector');
 const { createLeisureEngine } = require('./services/leisure');
 const { runMetabolism, applyMetabolismProposal } = require('./services/metabolism');
+const createAgentSoulV8Router = require('./routes/admin');
 
 function toBool(value, fallback = false) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -116,6 +117,7 @@ function createAgentSoulPlugin(options = {}) {
   let reflector = null;
   let leisure = null;
   let runtimeConfig = {};
+  let hostDependencies = {};
   let initialized = false;
   const recentSkips = [];
   const inFlightPills = new Set();
@@ -128,6 +130,7 @@ function createAgentSoulPlugin(options = {}) {
 
   async function initialize(initialConfig = {}, dependencies = {}) {
     if (initialized) await shutdown();
+    hostDependencies = dependencies || {};
 
     const fileConfig = loadEnvFile(path.join(__dirname, 'config.env'));
     const cfg = { ...fileConfig, ...initialConfig };
@@ -412,6 +415,7 @@ function createAgentSoulPlugin(options = {}) {
     toolHandler = null;
     memoryBridge = null;
     eventHooks = null;
+    hostDependencies = {};
     recentSkips.length = 0;
     initialized = false;
   }
@@ -628,25 +632,49 @@ function createAgentSoulPlugin(options = {}) {
     };
   }
 
-  function registerRoutes(app) {
-    if (!app || typeof app.get !== 'function') return;
-    app.get('/v1/agentsoul/status', (req, res) => {
-      if (!verifyBearerApiKey(req, options.apiKey)) {
-        return res.status(401).json({ status: 'error', error: 'Unauthorized' });
-      }
-      if (!initialized || !store) {
-        return res.status(503).json({ status: 'error', error: 'AgentSoul not initialized' });
-      }
-      try {
-        const agentParam = typeof req.query?.agent === 'string' ? req.query.agent.trim() : '';
-        return res.status(200).json(buildClientStatusPayload(agentParam));
-      } catch (err) {
-        return res.status(500).json({ status: 'error', error: err.message || 'Status query failed' });
-      }
-    });
+  function registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath) {
+    // Keep exact 4-parameter signature (no defaults): VCPToolBox/Plugin.js checks registerRoutes.length >= 4
+    // to decide whether to inject the authenticated adminApiRouter.
+    void pluginConfig;
+    if (app && typeof app.get === 'function') {
+      app.get('/v1/agentsoul/status', (req, res) => {
+        if (!verifyBearerApiKey(req, options.apiKey)) {
+          return res.status(401).json({ status: 'error', error: 'Unauthorized' });
+        }
+        if (!initialized || !store) {
+          return res.status(503).json({ status: 'error', error: 'AgentSoul not initialized' });
+        }
+        try {
+          const agentParam = typeof req.query?.agent === 'string' ? req.query.agent.trim() : '';
+          return res.status(200).json(buildClientStatusPayload(agentParam));
+        } catch (err) {
+          return res.status(500).json({ status: 'error', error: err.message || 'Status query failed' });
+        }
+      });
+    }
+    if (adminApiRouter && typeof adminApiRouter.use === 'function' && !adminApiRouter.__agentSoulV8Mounted) {
+      Object.defineProperty(adminApiRouter, '__agentSoulV8Mounted', {
+        value: true,
+        enumerable: false,
+        configurable: true
+      });
+      const resolvedProjectRoot = projectBasePath || options.projectRoot || path.resolve(__dirname, '..', '..');
+      adminApiRouter.use('/', createAgentSoulV8Router({
+        projectRoot: resolvedProjectRoot,
+        pluginRoot: __dirname,
+        dbPath: runtimeConfig.dbPath || options.dbPath,
+        configEnvPath: options.configEnvPath || path.join(__dirname, 'config.env'),
+        agentDir: options.agentDir,
+        dailyNoteDir: options.dailyNoteRoot,
+        oneRingDataDir: options.oneRingDir,
+        worksDir: options.worksDir,
+        pluginManager: hostDependencies?.pluginManager || null,
+        pluginInstance: pluginApi
+      }));
+    }
   }
 
-  return {
+  const pluginApi = {
     initialize,
     processMessages,
     processToolCall,
@@ -667,6 +695,7 @@ function createAgentSoulPlugin(options = {}) {
     runMetabolism: (agentId, opts) => (store ? runMetabolism(store, agentId, opts) : null),
     applyMetabolismProposal: (agentId, id, decision) => (store ? applyMetabolismProposal(store, agentId, id, decision, clock()) : null)
   };
+  return pluginApi;
 }
 
 const defaultInstance = createAgentSoulPlugin();

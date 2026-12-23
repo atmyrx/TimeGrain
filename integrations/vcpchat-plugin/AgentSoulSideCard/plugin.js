@@ -2463,8 +2463,31 @@
         }
     }
 
+    let registeredCommand = false;
+
+    function registerCommands() {
+        const commands = window.VCPContributions?.commands;
+        if (!commands?.register || commands.get?.('agentsoul.open-cockpit')) return;
+        try {
+            commands.register({
+                id: 'agentsoul.open-cockpit',
+                title: '打开 AgentSoul 全息星舱',
+                handler: () => openCockpitModal(),
+            });
+            registeredCommand = true;
+        } catch {
+            // ignore duplicate or incompatible registry
+        }
+    }
+
     function destroy() {
         disposed = true;
+        if (registeredCommand) {
+            try {
+                window.VCPContributions?.commands?.unregister?.('agentsoul.open-cockpit');
+            } catch { /* ignore */ }
+            registeredCommand = false;
+        }
         closeCockpitModal();
         stopAstroLoop();
         if (astroResizeObs) {
@@ -2490,6 +2513,11 @@
     }
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.VCPFrontendPlugins?.register(PLUGIN_ID, { destroy });
+    registerCommands();
+    window.VCPFrontendPlugins?.register(PLUGIN_ID, {
+        destroy,
+        refresh: () => refreshData({ force: true }),
+        openCockpit: () => openCockpitModal(),
+    });
     tryMount(0);
 })();

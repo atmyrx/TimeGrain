@@ -141,7 +141,7 @@ test('memory bridge supports semantic conflict detection when ContextBridge embe
 });
 
 test('admin route /agent-soul-v8 overview & agent endpoints respond properly', async () => {
-  const createRouter = require('../../../routes/admin/agentSoulV8');
+  const createRouter = require('../routes/admin');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'as8-route-'));
   const dbPath = path.join(tmpDir, 'agentsoul.sqlite');
   try {
@@ -233,8 +233,13 @@ test('explicit named slots work without OneRing and bare {{AgentSoul}} preserves
   }
 });
 
-test('OneRingMemo.injectMemo preserves non-enumerable __oneRingMeta and Symbols', () => {
-  const { injectMemo, configure } = require('../../OneRing/OneRingMemo');
+test('OneRingMemo.injectMemo preserves non-enumerable __oneRingMeta and Symbols', (t) => {
+  const oneRingMemoPath = path.resolve(__dirname, '..', '..', 'OneRing', 'OneRingMemo.js');
+  if (!fs.existsSync(oneRingMemoPath)) {
+    t.skip('OneRingMemo sibling plugin not present in standalone repo checkout');
+    return;
+  }
+  const { injectMemo, configure } = require(oneRingMemoPath);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onering-memo-meta-'));
   try {
     configure({ projectBasePath: tmpDir, config: { enabled: false } });
@@ -743,7 +748,21 @@ test('registerRoutes mounts read-only /v1/agentsoul/status with Bearer auth and 
         routes.set(routePath, handler);
       }
     };
-    plugin.registerRoutes(fakeApp);
+    const adminMounts = [];
+    const fakeAdminRouter = {
+      use(mountPath, subRouter) {
+        adminMounts.push({ mountPath, subRouter });
+      }
+    };
+    assert.equal(plugin.registerRoutes.length, 4);
+    plugin.registerRoutes(fakeApp, fakeAdminRouter, {}, path.resolve(__dirname, '..'));
+    // Second invocation on same adminApiRouter must not duplicate-mount
+    plugin.registerRoutes(fakeApp, fakeAdminRouter, {}, path.resolve(__dirname, '..'));
+    assert.equal(adminMounts.length, 1);
+    assert.equal(adminMounts[0].mountPath, '/');
+    const mountedPaths = adminMounts[0].subRouter.stack.filter((l) => l.route).map((l) => l.route.path);
+    assert.ok(mountedPaths.includes('/agent-soul-v8/overview'));
+    assert.ok(mountedPaths.includes('/agent-soul-v8/agent/:name'));
     const handler = routes.get('/v1/agentsoul/status');
     assert.equal(typeof handler, 'function');
 

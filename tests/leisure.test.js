@@ -18,7 +18,7 @@ const { runMetabolism } = require('../services/metabolism');
 const { createAgentSoulPlugin } = require('../index');
 const { createSoulToolHandler } = require('../services/soul-tool');
 const { writeWorkDrawerFile } = require('../store/work-drawer');
-const createAgentSoulV8Router = require('../../../routes/admin/agentSoulV8');
+const createAgentSoulV8Router = require('../routes/admin');
 
 test('schema v3 migrates cleanly to v4 preserving existing agent_meta and works with verified=1', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asv8-v4-mig-'));

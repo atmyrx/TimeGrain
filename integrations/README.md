@@ -2,7 +2,7 @@
 
 本目录收录了 **AgentSoul 8.0 · 岁月有痕** 的两项可选配套组件，帮助你在不同宿主环境中按需启用可视化管理面板与侧栏心境伴侣。
 
-> 若仅需核心人格连续性、心境衰减与成长记录能力，只需安装仓库根目录的核心插件即可，本目录内容均为**可选**。
+> 若仅需核心人格连续性、心境衰减与成长记录能力，只需安装仓库根目录的核心插件即可（已内置 `routes/admin.js` 管理路由与 `configSchema` 配置表单，受 VCPToolBox 中央插件开关统一管制）；本目录内容均为**可选**界面扩展。
 
 ---
 
@@ -16,32 +16,33 @@
 
    （不需要复制 `integrations/` 与 `.git/`；请勿覆盖已有的 `config.env` 与 `data/`。）
 
-2. 复制 `config.env.example` 为 `config.env`，按需配置启用名单与后台开关（后台反刍、闲暇时光、主动节律默认均为关闭）。
+2. 复制 `config.env.example` 为 `config.env`（或直接在 VCPToolBox 插件管理界面按 `configSchema` 填写），按需配置启用名单与后台开关（后台反刍、闲暇时光、主动节律默认均为关闭）。
 3. 在需要接入的成员人设文件中添加独立一行：
 
    ```text
    {{AgentSoul::成员名}}
    ```
 
-4. 重启或重载 `VCPToolBox`。
+4. 重启或重载 `VCPToolBox`。核心插件会通过官方 4 参数 `registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath)` 自动挂载管理路由 `/admin_api/agent-soul-v8/*` 与只读状态接口 `/v1/agentsoul/status`；停用插件后接口随之停止挂载，**无需修改 VCPToolBox 后端核心源码**。
 
 ---
 
 ## 2. VCPChat 右侧栏心境伴侣（推荐，零核心文件改动）
 
-`vcpchat-plugin/AgentSoulSideCard/` 为原生 `renderer` 前端插件，直接挂载在 VCPChat 右侧栏首页「工具」区上方，**无需修改 VCPChat 核心源码**。
+`vcpchat-plugin/AgentSoulSideCard/` 为原生 `renderer` 前端插件，直接挂载在 VCPChat 右侧栏首页「工具」区上方，**无需修改 VCPChat 核心源码**，且统一受 VCPChat 中央 **插件管理器 → Renderer 渲染层插件** 开关管制。
 
 ### 安装步骤
 
-1. 将目录复制到 VCPChat 插件目录：
+1. 将目录复制到 VCPChat 插件目录（按上游惯例默认提供 `plugin-manifest.json.block` 禁用态）：
 
    ```text
    integrations/vcpchat-plugin/AgentSoulSideCard/
      → VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
    ```
 
-2. 重启或刷新 VCPChat 客户端。
+2. 打开 **VCP 插件管理器 → Renderer 渲染层插件**，启用 **「岁月有痕 · 右侧栏心境名牌」**（或将 `plugin-manifest.json.block` 重命名为 `plugin-manifest.json`），然后重启或刷新 VCPChat 客户端。
 3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 AgentSoul 8.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/agentsoul/status` 拉取状态，并在不可用时自动隐藏。
+4. 插件同时向官方 `window.VCPContributions.commands` 注册 `agentsoul.open-cockpit` 命令（卸载时自动注销）。
 
 ### 功能亮点
 
@@ -54,12 +55,11 @@
 
 若你希望在 VCPToolBox 后端控制中心使用完整的 8 页签可视化管理端与 24 小时星轨推演，可按以下步骤集成 `vcptoolbox-admin/`。
 
-### 3.1 复制文件
+### 3.1 复制前端页面文件
+
+核心插件已自带管理端后端路由 `routes/admin.js`（通过官方 4 参数 `registerRoutes` 动态挂载），**无需再向 `VCPToolBox/routes/admin/` 复制文件，也无需修改 `routes/adminPanelRoutes.js`**。仅需按需复制 Vue 管理页面：
 
 ```text
-integrations/vcptoolbox-admin/routes/admin/agentSoulV8.js
-  → VCPToolBox/routes/admin/agentSoulV8.js
-
 integrations/vcptoolbox-admin/AdminPanel-Vue/src/api/agentSoulV8.ts
   → VCPToolBox/AdminPanel-Vue/src/api/agentSoulV8.ts
 
@@ -70,21 +70,15 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
   → VCPToolBox/AdminPanel-Vue/src/components/dashboard/contrib/AgentSoulCard.vue
 ```
 
-### 3.2 注册路由入口
+### 3.2 注册前端路由入口
 
-1. 在 `VCPToolBox/routes/adminPanelRoutes.js` 中挂载后端路由：
-
-   ```js
-   mount("/", "agentSoulV8"); // Handles /agent-soul-v8/*
-   ```
-
-2. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/components.ts` 中注册异步组件：
+1. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/components.ts` 中注册异步组件：
 
    ```ts
    "agent-soul-manager": () => import("@/views/AgentSoulManager.vue"),
    ```
 
-3. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 的 `agentContent` 分组中添加侧栏菜单项（仅在启用 `AgentSoul` 插件时显示）：
+2. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 的 `agentContent` 分组中添加侧栏菜单项（仅在启用 `AgentSoul` 插件时显示）：
 
    ```ts
    {
@@ -100,7 +94,7 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
    },
    ```
 
-4. （可选）若启用仪表盘概览卡片 `AgentSoulCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `agentSoulV8Api.getOverview` 供卡片只读调用。
+3. （可选）若启用仪表盘概览卡片 `AgentSoulCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `agentSoulV8Api.getOverview` 供卡片只读调用。
 
 ### 3.3 重新构建前端
 

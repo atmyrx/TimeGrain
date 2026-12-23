@@ -888,9 +888,9 @@ AgentSoul 只是试着让前一次经历中产生的念头，有机会抵达下�
 
 ### 运行环境
 
-AgentSoul 8.0 面向 VCPToolBox 原生插件环境开发。
+AgentSoul 8.0 面向 VCPToolBox 原生插件环境开发。后端管理路由与状态接口已内置于插件目录内，通过官方 4 参数 `registerRoutes` 钩子动态挂载（零后端核心源码改动，停用即卸载），并附带完整的 `configSchema` 供官方插件管理页面直接渲染。
 
-使用配套的可视化管理面板时，需要包含相应后端管理路由及 AdminPanel-Vue 页面支持的 VCPToolBox 版本。
+使用配套的 8 页签可视化管理面板时，需要按 [integrations/](./integrations/README.md) 接入 `AdminPanel-Vue` 页面组件。
 
 | 组件 | 需求 |
 |---|---|
@@ -1050,7 +1050,7 @@ AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据
 
 如果你日常主要在 VCPChat 中与成员对话，还可以搭配零侵入的前端伴侣插件 `AgentSoulSideCard`（位于 `VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/`）。
 
-它以原生插件形式挂载在右侧栏首页「工具」区上方，无需修改 VCPChat 核心源码，也不用每次切回管理后台查看状态：
+它以原生 `renderer` 插件形式挂载在右侧栏首页「工具」区上方，无需修改 VCPChat 核心源码，统一受 VCP 插件管理器开关管制（随包默认以 `.block` 禁用态提供，启用后加载），也不用每次切回管理后台查看状态：
 
 - **侧栏内联星盘**：随当前聊天成员自动切换，支持 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷预览余韵变化，并展示活跃心境与近期牵挂。
 - **窗内全息星舱**：点击左上角光球或星盘右下角「星舱」按钮，即可在聊天窗口内展开双栏星盘视图，切换屋里其他成员或一键深链直达对应管理端页面。
@@ -1252,6 +1252,8 @@ AgentSoulV8/
 │   ├── scheduler.js       # 主动节律
 │   ├── event-hooks.js     # 事件联动
 │   └── metabolism.js      # 状态整理与代谢
+├── routes/
+│   └── admin.js           # 内置管理端路由（由官方 4 参数 registerRoutes 动态挂载）
 ├── store/
 │   ├── db.js              # SQLite 数据层
 │   └── work-drawer.js     # 个人作品目录
@@ -1261,22 +1263,21 @@ AgentSoulV8/
 └── index.js
 ```
 
-配套管理端组件：
+可选配套管理端页面组件（后端零核心文件改动）：
 
 ```text
-VCPToolBox/
-├── routes/admin/
-│   └── agentSoulV8.js
-└── AdminPanel-Vue/src/
-    ├── views/AgentSoulManager.vue
-    └── api/agentSoulV8.ts
+VCPToolBox/AdminPanel-Vue/src/
+├── views/AgentSoulManager.vue
+├── components/dashboard/contrib/AgentSoulCard.vue
+└── api/agentSoulV8.ts
 ```
 
-可选 VCPChat 右侧栏伴侣插件（零核心文件改动）：
+可选 VCPChat 右侧栏伴侣插件（零核心文件改动，受中央插件管理器开关管制）：
 
 ```text
 VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
-├── plugin-manifest.json
+├── plugin-manifest.json.block   # 默认禁用，在插件管理器启用后变为 .json
+├── README.md
 ├── plugin.css
 └── plugin.js
 ```
@@ -1287,13 +1288,13 @@ VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
 integrations/
 ├── README.md
 ├── vcptoolbox-admin/
-│   ├── routes/admin/agentSoulV8.js
 │   └── AdminPanel-Vue/src/
 │       ├── api/agentSoulV8.ts
 │       ├── components/dashboard/contrib/AgentSoulCard.vue
 │       └── views/AgentSoulManager.vue
 └── vcpchat-plugin/AgentSoulSideCard/
-    ├── plugin-manifest.json
+    ├── plugin-manifest.json.block
+    ├── README.md
     ├── plugin.css
     └── plugin.js
 ```

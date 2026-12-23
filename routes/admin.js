@@ -154,7 +154,7 @@ function scanAgentSlots(agentDir) {
   }
 }
 
-function discoverLocalAgents(agentDir = path.resolve(__dirname, '..', '..', 'Agent')) {
+function discoverLocalAgents(agentDir = path.resolve(__dirname, '..', '..', '..', 'Agent')) {
   return scanAgentSlots(agentDir)
     .filter((e) => e.hasSlot)
     .map((e) => e.name)
@@ -206,8 +206,8 @@ function defaultReadOnlyMeta(agentId) {
 
 function createAgentSoulV8Router(options = {}) {
   const router = express.Router();
-  const projectRoot = path.resolve(__dirname, '..', '..');
-  const pluginRoot = path.join(projectRoot, 'Plugin', 'AgentSoulV8');
+  const pluginRoot = options.pluginRoot || path.resolve(__dirname, '..');
+  const projectRoot = options.projectRoot || path.resolve(pluginRoot, '..', '..');
   const defaultDbPath = path.join(pluginRoot, 'data', 'agentsoul.sqlite');
   const agentDir = options.agentDir || path.join(projectRoot, 'Agent');
   const configEnvPath = options.configEnvPath || path.join(pluginRoot, 'config.env');
@@ -232,7 +232,8 @@ function createAgentSoulV8Router(options = {}) {
   }
 
   function resolveRuntime() {
-    const active = options.pluginManager?.getServiceModule?.('AgentSoul');
+    const active = (options.pluginInstance?.getStore?.() ? options.pluginInstance : null)
+      || options.pluginManager?.getServiceModule?.('AgentSoul');
     const liveStore = active?.getStore?.();
     if (liveStore) {
       if (fallbackStore && fallbackStore !== liveStore) {
