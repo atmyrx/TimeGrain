@@ -773,10 +773,85 @@ test('registerRoutes mounts read-only /v1/agentsoul/status with Bearer auth and 
     assert.equal(ok.body.agents[0].pendingPillsCount, 1);
     assert.equal(ok.body.focus.agentId, '慈珩');
     assert.equal(ok.body.focus.affects.active.length, 1);
+    assert.ok(Array.isArray(ok.body.focus.affects.astrolabe));
+    assert.equal(ok.body.focus.affects.astrolabe.length, 1);
     assert.equal(ok.body.focus.threads[0].title, '绘璃梳理画图资源');
     assert.equal(ok.body.focus.pills[0].text, '记得提醒早睡');
     // Strictly read-only: querying unknown agent must not write a ghost agent_meta row
     assert.equal(store.getMeta('未入驻成员'), null);
+  } finally {
+    await plugin.shutdown();
+  }
+});
+
+test('addAffect supports explicit valence/arousal override and refreshes duplicate active mood labels', () => {
+  const t0 = Date.UTC(2026, 11, 23, 8, 0, 0);
+  const store = openSoulDb(':memory:', { clock: () => t0 });
+  try {
+    const first = store.addAffect({
+      agentId: '慈珩',
+      mood: '诗意微漾',
+      intensity: 0.5,
+      reason: '第一次记下',
+      valence: 0.66,
+      arousal: 0.72,
+      now: t0
+    });
+    assert.equal(first.valence, 0.66);
+    assert.equal(first.arousal, 0.72);
+
+    const refreshed = store.addAffect({
+      agentId: '慈珩',
+      mood: '诗意微漾',
+      intensity: 0.75,
+      reason: '第二次刷新',
+      valence: 0.8,
+      arousal: 0.68,
+      now: t0 + 1000
+    });
+    assert.equal(refreshed.id, first.id);
+    assert.equal(refreshed.initial_strength, 0.75);
+    assert.equal(refreshed.valence, 0.8);
+    assert.equal(refreshed.arousal, 0.68);
+    assert.equal(refreshed.reason, '第二次刷新');
+    assert.equal(store.listAffects('慈珩', { includeResolved: false }).length, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test('/v1/agentsoul/status returns up to 8 active affects and precomputed astrolabe nodes', async () => {
+  const { createAgentSoulPlugin } = require('../index');
+  const plugin = createAgentSoulPlugin({ dbPath: ':memory:', apiKey: 'test-vcp-secret-key' });
+  await plugin.initialize({
+    AGENTSOUL_ENABLED_AGENTS: '慈珩',
+    AGENTSOUL_AUTO_IMPORT_LEGACY: 'false',
+    AGENTSOUL_PROACTIVE_ENABLED: 'false'
+  });
+
+  try {
+    const store = plugin.getStore();
+    const moods = ['酣畅', '刺痛', '如释重负', '警醒', '害羞又开心', '沉重但通透', '期待', '专注', '满足'];
+    moods.forEach((mood, idx) => {
+      store.addAffect({
+        agentId: '慈珩',
+        mood,
+        intensity: 0.85 - idx * 0.05,
+        reason: `示例情绪${idx + 1}`
+      });
+    });
+
+    const routes = new Map();
+    plugin.registerRoutes({ get(p, h) { routes.set(p, h); } });
+    const handler = routes.get('/v1/agentsoul/status');
+    let body = null;
+    handler(
+      { headers: { authorization: 'Bearer test-vcp-secret-key' }, query: { agent: '慈珩' } },
+      { status() { return this; }, json(p) { body = p; return this; } }
+    );
+    assert.equal(body.focus.affects.active.length, 8);
+    assert.equal(body.focus.affects.astrolabe.length, 6);
+    assert.equal(body.focus.affects.astrolabe[0].moodLabel, '酣畅');
   } finally {
     await plugin.shutdown();
   }

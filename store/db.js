@@ -778,21 +778,61 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     agentId,
     conversationId = 'default',
     mood,
-    intensity = 0.55,
+    moodLabel,
+    intensity,
+    initialStrength,
     reason = '',
     threadId = null,
     halfLifeHours,
+    valence,
+    arousal,
     now = nowMs()
   }) {
-    const meta = resolveEmotionMeta(mood, halfLifeHours);
+    const rawMood = mood ?? moodLabel;
+    const rawStrength = intensity ?? initialStrength ?? 0.55;
+    const hasExplicitCoords =
+      (valence !== undefined && valence !== null && valence !== '' && Number.isFinite(Number(valence))) ||
+      (arousal !== undefined && arousal !== null && arousal !== '' && Number.isFinite(Number(arousal)));
+    const meta = resolveEmotionMeta(
+      rawMood,
+      halfLifeHours,
+      hasExplicitCoords ? { valence, arousal } : null
+    );
+    const strength = clamp01(rawStrength, 0.55);
+    const cleanReason = String(reason || '').trim();
+    const normThreadId = threadId || null;
+
+    const existing = db.prepare(`
+      SELECT * FROM affects
+      WHERE agent_id = ? AND status = 'active' AND mood_label = ?
+        AND ((thread_id IS NULL AND ? IS NULL) OR thread_id = ?)
+      ORDER BY started_at DESC
+      LIMIT 1
+    `).get(agentId, meta.moodLabel, normThreadId, normThreadId);
+
+    if (existing) {
+      const currentVal = intensityAt(existing, now);
+      const nextStrength = Math.max(strength, currentVal);
+      const nextReason = cleanReason || existing.reason || '';
+      db.prepare(`
+        UPDATE affects
+        SET kind = ?, reason = ?, conversation_id = ?, initial_strength = ?,
+            half_life_ms = ?, valence = ?, arousal = ?, started_at = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        meta.kind, nextReason, conversationId, nextStrength,
+        meta.halfLifeMs, meta.valence, meta.arousal, now, now, existing.id
+      );
+      return db.prepare('SELECT * FROM affects WHERE id = ?').get(existing.id);
+    }
+
     const id = makeId('aff');
-    const strength = clamp01(intensity, 0.55);
     db.prepare(`
       INSERT INTO affects(id, agent_id, conversation_id, kind, mood_label, reason, thread_id, initial_strength, half_life_ms, valence, arousal, started_at, status, resolved_at, residual_factor, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, 1, ?)
     `).run(
       id, agentId, conversationId, meta.kind, meta.moodLabel,
-      String(reason || '').trim(), threadId || null, strength, meta.halfLifeMs,
+      cleanReason, normThreadId, strength, meta.halfLifeMs,
       meta.valence, meta.arousal, now, now
     );
     return db.prepare('SELECT * FROM affects WHERE id = ?').get(id);

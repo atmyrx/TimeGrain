@@ -66,6 +66,8 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       reason,
       threadId: args.threadId ? String(args.threadId).trim() : null,
       halfLifeHours: args.halfLifeHours,
+      valence: args.valence,
+      arousal: args.arousal,
       now
     });
     store.markSoulWrite(agentId, now);

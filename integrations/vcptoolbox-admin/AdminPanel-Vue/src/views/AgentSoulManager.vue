@@ -174,56 +174,288 @@ const factsSummary = computed(() => {
   };
 });
 
-const CLIENT_MOOD_ROOTS: Array<[string, number, number]> = [
-  // Joy & Delight (+warm, high arousal)
-  ["开心", 1, 0.7], ["快乐", 1, 0.7], ["喜悦", 1, 0.7], ["高兴", 1, 0.7], ["欢喜", 1, 0.7], ["欢快", 1, 0.7], ["欣喜", 1, 0.7], ["乐呵", 1, 0.7],
-  ["雀跃", 1, 0.85], ["兴奋", 1, 0.85], ["激动", 1, 0.85], ["跃跃欲试", 1, 0.85], ["摩拳擦掌", 1, 0.85], ["带劲", 1, 0.85], ["劲头", 1, 0.85], ["兴头", 1, 0.85], ["过瘾", 1, 0.85], ["畅快", 1, 0.85], ["痛快", 1, 0.85], ["亢奋", 1, 0.85],
-  // Warmth (+warm, low arousal)
-  ["温暖", 1, 0.3], ["温柔", 1, 0.3], ["暖意", 1, 0.3], ["暖心", 1, 0.3], ["温润", 1, 0.3], ["心软", 1, 0.3], ["亲昵", 1, 0.3], ["熨帖", 1, 0.3], ["暖融融", 1, 0.3], ["暖乎乎", 1, 0.3], ["甜丝丝", 1, 0.3],
-  // Admiration (keep 心服口服 ahead of 被否)
-  ["心服口服", 1, 0.5], ["欣赏", 1, 0.5], ["佩服", 1, 0.5], ["惊艳", 1, 0.5], ["折服", 1, 0.5], ["叹服", 1, 0.5],
-  // Relief & Satisfaction
-  ["踏实", 1, 0.22], ["安心", 1, 0.22], ["释然", 1, 0.22], ["松了口气", 1, 0.22], ["坦然", 1, 0.22], ["心安", 1, 0.22], ["笃定", 1, 0.22], ["定心", 1, 0.22], ["松快", 1, 0.22], ["放下心", 1, 0.22], ["心服", 1, 0.22], ["服气", 1, 0.22],
-  ["满足", 1, 0.35], ["舒心", 1, 0.35], ["惬意", 1, 0.35], ["称心", 1, 0.35], ["欣慰", 1, 0.35], ["圆满", 1, 0.35], ["美滋滋", 1, 0.35], ["飘飘然", 1, 0.35], ["舒坦", 1, 0.35], ["受用", 1, 0.35],
-  // Pride, Gratitude, Hope, Curiosity, Surprise
-  ["自豪", 1, 0.6], ["骄傲", 1, 0.6], ["得意", 1, 0.6], ["争气", 1, 0.6], ["长脸", 1, 0.6], ["成就感", 1, 0.6],
-  ["感激", 1, 0.38], ["感动", 1, 0.38], ["感谢", 1, 0.38], ["领情", 1, 0.38], ["窝心", 1, 0.38],
-  ["期待", 1, 0.55], ["盼着", 1, 0.55], ["憧憬", 1, 0.55], ["向往", 1, 0.55], ["盼头", 1, 0.55],
-  ["好奇", 1, 0.63], ["感兴趣", 1, 0.63], ["兴致", 1, 0.63], ["兴味", 1, 0.63], ["着迷", 1, 0.63], ["入迷", 1, 0.63], ["点醒", 1, 0.63],
-  ["惊讶", 0, 0.85], ["意外", 0, 0.85], ["吃惊", 0, 0.85], ["怔住", 0, 0.85],
-  // Embarrassment
-  ["害羞", -0.2, 0.56], ["不好意思", -0.2, 0.56], ["窘迫", -0.2, 0.56], ["羞窘", -0.2, 0.56], ["耳根发烫", -0.2, 0.56], ["耳根发热", -0.2, 0.56], ["脸热", -0.2, 0.56], ["脸红", -0.2, 0.56], ["羞涩", -0.2, 0.56], ["难为情", -0.2, 0.56], ["心虚", -0.2, 0.56], ["讪讪", -0.2, 0.56], ["被否", -0.2, 0.56],
-  // Concern, Sadness, Disappointment
-  ["担心", -1, 0.49], ["牵挂", -1, 0.49], ["心疼", -1, 0.49], ["揪心", -1, 0.49], ["惦记", -1, 0.49], ["挂念", -1, 0.49], ["不放心", -1, 0.49], ["记挂", -1, 0.49], ["悬心", -1, 0.49],
-  ["难过", -1, 0.22], ["伤心", -1, 0.22], ["心酸", -1, 0.22], ["鼻酸", -1, 0.22], ["怅然", -1, 0.22],
-  ["失落", -1, 0.35], ["失望", -1, 0.35], ["酸溜溜", -1, 0.35], ["吃味", -1, 0.35], ["吃醋", -1, 0.35], ["小酸", -1, 0.35], ["不是滋味", -1, 0.35], ["别扭", -1, 0.35], ["落空", -1, 0.35],
-  // Frustration, Irritation, Anger, Regret, Uncertainty
-  ["挫败", -1, 0.72], ["委屈", -1, 0.72], ["无力", -1, 0.72], ["憋屈", -1, 0.72], ["不甘", -1, 0.72], ["泄气", -1, 0.72],
-  ["烦躁", -1, 0.7], ["郁闷", -1, 0.7], ["有点烦", -1, 0.7],
-  ["生气", -1, 0.85], ["恼火", -1, 0.85], ["愤怒", -1, 0.85],
-  ["懊恼", -1, 0.32], ["后悔", -1, 0.32], ["愧疚", -1, 0.32], ["自责", -1, 0.32],
-  ["不确定", 0, 0.34], ["拿不准", 0, 0.34], ["犹豫", 0, 0.34], ["恍惚", 0, 0.34], ["打鼓", 0, 0.34], ["犯嘀咕", 0, 0.34], ["纠结", 0, 0.34],
-];
+const CLIENT_EMOTION_DEFS: Record<string, [string, number, number]> = {
+  joy: ["开心", 1, 0.70],
+  delight: ["雀跃", 1, 0.85],
+  warmth: ["温暖", 1, 0.30],
+  relief: ["安心", 1, 0.22],
+  satisfaction: ["满足", 1, 0.35],
+  pride: ["自豪", 1, 0.60],
+  admiration: ["欣赏", 1, 0.50],
+  gratitude: ["感激", 1, 0.38],
+  hope: ["期待", 1, 0.55],
+  curiosity: ["好奇", 1, 0.63],
+  surprise: ["惊讶", 0, 0.85],
+  embarrassment: ["害羞", -0.2, 0.56],
+  concern: ["牵挂", -1, 0.49],
+  sadness: ["难过", -1, 0.22],
+  disappointment: ["失落", -1, 0.35],
+  frustration: ["挫败", -1, 0.72],
+  irritation: ["烦躁", -1, 0.70],
+  anger: ["生气", -1, 0.85],
+  regret: ["懊恼", -1, 0.32],
+  uncertainty: ["拿不准", 0, 0.34],
+  amusement: ["好笑", 0.85, 0.62],
+  resonance: ["共鸣", 0.82, 0.68],
+  clarity: ["澄明", 0.65, 0.56],
+  serenity: ["沉静", 0.55, 0.24],
+  focus: ["专注", 0.38, 0.54],
+  vigor: ["酣畅", 0.92, 0.78],
+  tension: ["焦灼", -0.75, 0.74],
+  vigilance: ["警醒", -0.22, 0.66],
+  sting: ["刺痛", -0.82, 0.66],
+  heaviness: ["沉重", -0.68, 0.30],
+};
 
-function inferClientMoodCoords(label: string, rawValence: unknown, rawArousal: unknown): { valence: number; arousal: number } {
+const CLIENT_ALIAS_TO_KIND: Record<string, string> = {
+  开心: "joy", 快乐: "joy", 喜悦: "joy", 高兴: "joy", 欢喜: "joy", 欢快: "joy", 欣喜: "joy", 欣悦: "joy",
+  欢欣: "joy", 欢愉: "joy", 愉悦: "joy", 愉快: "joy", 喜滋滋: "joy", 乐滋滋: "joy", 乐呵: "joy",
+  心花怒放: "joy", 眉开眼笑: "joy",
+
+  雀跃: "delight", 兴奋: "delight", 激动: "delight", 跃跃欲试: "delight", 摩拳擦掌: "delight",
+  带劲: "delight", 劲头: "delight", 兴头: "delight", 过瘾: "delight", 畅快: "delight", 痛快: "delight",
+  亢奋: "delight", 兴高采烈: "delight", 心潮澎湃: "delight", 热血沸腾: "delight",
+
+  酣畅淋漓: "vigor", 酣畅: "vigor", 神清气爽: "vigor", 精神抖擞: "vigor", 痛快淋漓: "vigor",
+  清爽: "vigor", 轻快: "vigor", 干劲: "vigor", 振奋: "vigor", 昂扬: "vigor", 热血: "vigor", 淋漓: "vigor",
+
+  忍俊不禁: "amusement", 哭笑不得: "amusement", 好笑: "amusement", 莞尔: "amusement", 噗嗤: "amusement",
+  逗乐: "amusement", 想笑: "amusement", 俏皮: "amusement", 狡黠: "amusement", 调皮: "amusement",
+
+  暖意融融: "warmth", 暖融融: "warmth", 暖乎乎: "warmth", 暖洋洋: "warmth", 甜丝丝: "warmth",
+  甜滋滋: "warmth", 心头一暖: "warmth", 温暖: "warmth", 温柔: "warmth", 暖意: "warmth",
+  暖心: "warmth", 暖流: "warmth", 温润: "warmth", 温热: "warmth", 心软: "warmth",
+  亲昵: "warmth", 熨帖: "warmth", 甜蜜: "warmth", 柔情: "warmth", 温存: "warmth", 暖: "warmth", 甜: "warmth",
+
+  心服口服: "admiration", 五体投地: "admiration", 欣赏: "admiration", 佩服: "admiration", 钦佩: "admiration",
+  惊艳: "admiration", 折服: "admiration", 叹服: "admiration", 赞叹: "admiration", 赞赏: "admiration", 仰慕: "admiration",
+
+  如释重负: "relief", 石头落地: "relief", 松了口气: "relief", 放下心: "relief", 踏实: "relief",
+  安心: "relief", 释然: "relief", 释怀: "relief", 坦然: "relief", 坦荡: "relief", 心安: "relief",
+  笃定: "relief", 定心: "relief", 松快: "relief", 心服: "relief", 服气: "relief", 落定: "relief",
+  庆幸: "relief", 宽心: "relief", 松弛: "relief", 豁达: "relief",
+
+  踏实感: "satisfaction", 完整感: "satisfaction", 满足: "satisfaction", 舒心: "satisfaction", 惬意: "satisfaction",
+  称心: "satisfaction", 欣慰: "satisfaction", 圆满: "satisfaction", 美滋滋: "satisfaction", 飘飘然: "satisfaction",
+  舒坦: "satisfaction", 受用: "satisfaction", 充实: "satisfaction", 丰盈: "satisfaction", 知足: "satisfaction",
+  尽兴: "satisfaction", 顺心: "satisfaction",
+
+  厚度感: "serenity", 沉静: "serenity", 沉稳: "serenity", 安静: "serenity", 宁静: "serenity",
+  平静: "serenity", 静谧: "serenity", 澄澈: "serenity", 安稳: "serenity", 平和: "serenity",
+  从容: "serenity", 淡定: "serenity", 厚重: "serenity",
+
+  如梦初醒: "clarity", 醍醐灌顶: "clarity", 豁然开朗: "clarity", 恍然大悟: "clarity", 清醒: "clarity",
+  清亮: "clarity", 清朗: "clarity", 通透: "clarity", 勘破: "clarity", 明朗: "clarity", 顿悟: "clarity", 澄明: "clarity",
+
+  同构确认: "resonance", 被穿透: "resonance", 被击中: "resonance", 共鸣: "resonance", 共振: "resonance",
+  共震: "resonance", 同频: "resonance", 触动: "resonance", 悸动: "resonance", 心颤: "resonance",
+  震颤: "resonance", 战栗: "resonance", 震撼: "resonance", 震动: "resonance",
+
+  全神贯注: "focus", 心无旁骛: "focus", 专注: "focus", 投入: "focus", 沉浸: "focus",
+  潜心: "focus", 凝神: "focus", 钻研: "focus", 认真: "focus",
+
+  扬眉吐气: "pride", 成就感: "pride", 小得意: "pride", 自豪: "pride", 骄傲: "pride",
+  得意: "pride", 争气: "pride", 长脸: "pride", 有底气: "pride",
+
+  心怀感激: "gratitude", 感激: "gratitude", 感动: "gratitude", 感谢: "gratitude", 感恩: "gratitude",
+  领情: "gratitude", 窝心: "gratitude", 珍惜: "gratitude", 珍重: "gratitude",
+
+  满怀期待: "hope", 期待: "hope", 期盼: "hope", 期许: "hope", 盼着: "hope",
+  盼望: "hope", 憧憬: "hope", 向往: "hope", 盼头: "hope", 希冀: "hope",
+
+  饶有兴致: "curiosity", 兴致勃勃: "curiosity", 兴致盎然: "curiosity", 感兴趣: "curiosity", 探究欲: "curiosity",
+  创作欲: "curiosity", 求知欲: "curiosity", 好奇: "curiosity", 兴致: "curiosity", 兴味: "curiosity",
+  着迷: "curiosity", 入迷: "curiosity", 新奇: "curiosity", 点醒: "curiosity",
+
+  猝不及防: "surprise", 惊讶: "surprise", 意外: "surprise", 吃惊: "surprise", 愕然: "surprise",
+  诧异: "surprise", 惊奇: "surprise", 怔住: "surprise", 愣住: "surprise", 呆住: "surprise",
+
+  不好意思: "embarrassment", 耳根发烫: "embarrassment", 耳根发热: "embarrassment", 无地自容: "embarrassment",
+  难为情: "embarrassment", 臊得慌: "embarrassment", 害羞: "embarrassment", 窘迫: "embarrassment",
+  羞窘: "embarrassment", 羞赧: "embarrassment", 羞涩: "embarrassment", 羞怯: "embarrassment",
+  汗颜: "embarrassment", 惭愧: "embarrassment", 赧然: "embarrassment", 尴尬: "embarrassment",
+  局促: "embarrassment", 脸热: "embarrassment", 脸红: "embarrassment", 脸烫: "embarrassment",
+  耳热: "embarrassment", 心虚: "embarrassment", 讪讪: "embarrassment", 被否: "embarrassment",
+
+  牵肠挂肚: "concern", 不放心: "concern", 舍不得: "concern", 放不下: "concern", 担心: "concern",
+  担忧: "concern", 牵挂: "concern", 心疼: "concern", 揪心: "concern", 惦记: "concern",
+  挂念: "concern", 挂心: "concern", 记挂: "concern", 悬心: "concern", 思念: "concern",
+  想念: "concern", 怀念: "concern", 眷恋: "concern", 怜惜: "concern", 不忍: "concern",
+
+  坐立不安: "tension", 隐隐不安: "tension", 焦灼: "tension", 焦虑: "tension", 着急: "tension",
+  心急: "tension", 紧绷: "tension", 紧张: "tension", 忐忑: "tension", 不安: "tension",
+  惶恐: "tension", 慌乱: "tension", 急迫: "tension", 悬着: "tension",
+
+  严阵以待: "vigilance", 警醒: "vigilance", 警惕: "vigilance", 凛然: "vigilance", 审慎: "vigilance",
+  谨慎: "vigilance", 留神: "vigilance", 戒备: "vigilance", 敬畏: "vigilance", 肃然: "vigilance",
+
+  刺痛: "sting", 扎心: "sting", 阵痛: "sting", 灼痛: "sting", 揪紧: "sting", 心惊: "sting", 咯噔: "sting",
+
+  沉重: "heaviness", 压抑: "heaviness", 滞重: "heaviness", 疲惫: "heaviness", 倦怠: "heaviness",
+  困倦: "heaviness", 乏力: "heaviness", 心累: "heaviness", 惆怅: "heaviness", 唏嘘: "heaviness", 感慨: "heaviness",
+
+  难过: "sadness", 伤心: "sadness", 哀伤: "sadness", 悲伤: "sadness", 难受: "sadness",
+  心酸: "sadness", 鼻酸: "sadness", 酸楚: "sadness", 苦涩: "sadness", 怅然: "sadness",
+  落寞: "sadness", 孤单: "sadness", 寂寥: "sadness", 黯然: "sadness", 低落: "sadness",
+
+  不是滋味: "disappointment", 委屈巴巴: "disappointment", 酸溜溜: "disappointment", 空落落: "disappointment",
+  失落: "disappointment", 失望: "disappointment", 遗憾: "disappointment", 惋惜: "disappointment",
+  怅惘: "disappointment", 吃味: "disappointment", 吃醋: "disappointment", 小酸: "disappointment",
+  别扭: "disappointment", 落空: "disappointment", 扫兴: "disappointment",
+
+  挫败: "frustration", 受挫: "frustration", 委屈: "frustration", 无力: "frustration", 憋屈: "frustration",
+  憋闷: "frustration", 窝火: "frustration", 不甘: "frustration", 泄气: "frustration", 抓狂: "frustration",
+  崩溃: "frustration", 苦恼: "frustration",
+
+  有点烦: "irritation", 烦躁: "irritation", 焦躁: "irritation", 郁闷: "irritation", 烦闷: "irritation",
+  心烦: "irritation", 厌烦: "irritation", 头疼: "irritation", 头大: "irritation",
+
+  生气: "anger", 恼火: "anger", 愤怒: "anger", 气愤: "anger", 愤慨: "anger", 火大: "anger", 气恼: "anger",
+
+  懊恼: "regret", 懊悔: "regret", 后悔: "regret", 悔恨: "regret", 愧疚: "regret",
+  愧意: "regret", 内疚: "regret", 负疚: "regret", 自责: "regret", 歉疚: "regret", 抱歉: "regret",
+
+  举棋不定: "uncertainty", 忐忑不定: "uncertainty", 悬而未决: "uncertainty", 不确定: "uncertainty",
+  拿不准: "uncertainty", 犯嘀咕: "uncertainty", 犹豫: "uncertainty", 恍惚: "uncertainty",
+  打鼓: "uncertainty", 纠结: "uncertainty", 迷茫: "uncertainty", 困惑: "uncertainty",
+  茫然: "uncertainty", 踌躇: "uncertainty", 等待: "uncertainty",
+};
+
+const CLIENT_SORTED_ALIASES = Object.entries(CLIENT_ALIAS_TO_KIND).sort((a, b) => b[0].length - a[0].length);
+const CLIENT_DE_GUARD_WORDS = ["得意", "舍不得", "懂得", "值得", "哭笑不得", "求不得"];
+
+function scanClientMoodRoots(segment: string): Array<{ pos: number; kind: string; def: [string, number, number] }> {
+  const text = String(segment || "");
+  if (!text) return [];
+  const used = new Array<boolean>(text.length).fill(false);
+  const matches: Array<{ pos: number; kind: string; def: [string, number, number] }> = [];
+  for (const [alias, kind] of CLIENT_SORTED_ALIASES) {
+    let from = 0;
+    while (from <= text.length - alias.length) {
+      const idx = text.indexOf(alias, from);
+      if (idx === -1) break;
+      let overlaps = false;
+      for (let i = idx; i < idx + alias.length; i++) {
+        if (used[i]) { overlaps = true; break; }
+      }
+      if (!overlaps) {
+        for (let i = idx; i < idx + alias.length; i++) used[i] = true;
+        const def = CLIENT_EMOTION_DEFS[kind];
+        if (def) matches.push({ pos: idx, kind, def });
+      }
+      from = idx + 1;
+    }
+  }
+  matches.sort((a, b) => a.pos - b.pos);
+  if (matches.length > 1 && matches.some((m) => m.kind !== "uncertainty")) {
+    return matches.filter((m) => m.kind !== "uncertainty");
+  }
+  return matches;
+}
+
+function blendClientMatches(
+  matches: Array<{ pos: number; kind: string; def: [string, number, number] }>,
+): { kind: string; valence: number; arousal: number } | null {
+  if (!matches.length) return null;
+  const deduped: Array<{ kind: string; def: [string, number, number] }> = [];
+  const seen = new Set<string>();
+  for (const m of matches) {
+    if (seen.has(m.kind)) continue;
+    seen.add(m.kind);
+    deduped.push({ kind: m.kind, def: m.def });
+  }
+  const primary = deduped[deduped.length - 1];
+  if (deduped.length === 1) {
+    return { kind: primary.kind, valence: primary.def[1], arousal: primary.def[2] };
+  }
+  const v = deduped.reduce((s, d) => s + d.def[1], 0) / deduped.length;
+  const a = deduped.reduce((s, d) => s + d.def[2], 0) / deduped.length;
+  return { kind: primary.kind, valence: Number(v.toFixed(2)), arousal: Number(a.toFixed(2)) };
+}
+
+function findClientSplitDe(text: string): number {
+  let idx = text.lastIndexOf("得");
+  while (idx > 0 && idx < text.length - 1) {
+    const guarded = CLIENT_DE_GUARD_WORDS.some((w) => {
+      let from = 0;
+      while (from <= text.length - w.length) {
+        const wi = text.indexOf(w, from);
+        if (wi === -1) break;
+        if (idx >= wi && idx < wi + w.length) return true;
+        from = wi + 1;
+      }
+      return false;
+    });
+    if (!guarded) return idx;
+    idx = text.lastIndexOf("得", idx - 1);
+  }
+  return -1;
+}
+
+function resolveClientMoodPhrase(rawLabel: string): { kind: string; valence: number; arousal: number } | null {
+  const label = String(rawLabel || "").trim();
+  if (!label) return null;
+  const lower = label.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(CLIENT_EMOTION_DEFS, lower)) {
+    const d = CLIENT_EMOTION_DEFS[lower];
+    return { kind: lower, valence: d[1], arousal: d[2] };
+  }
+  if (Object.prototype.hasOwnProperty.call(CLIENT_ALIAS_TO_KIND, label)) {
+    const k = CLIENT_ALIAS_TO_KIND[label];
+    const d = CLIENT_EMOTION_DEFS[k];
+    return { kind: k, valence: d[1], arousal: d[2] };
+  }
+  if (label.includes("的")) {
+    const head = label.slice(label.lastIndexOf("的") + 1).trim();
+    if (head) {
+      const hm = scanClientMoodRoots(head);
+      if (hm.length > 0) return blendClientMatches(hm);
+    }
+  }
+  const deIdx = findClientSplitDe(label);
+  if (deIdx > 0) {
+    const rm = scanClientMoodRoots(label.slice(deIdx + 1).trim());
+    if (rm.length > 0) return blendClientMatches(rm);
+  }
+  const adv = label.match(/^(.*?)(?:但|却|不过|然而)(.+)$/);
+  if (adv) {
+    const lr = blendClientMatches(scanClientMoodRoots(adv[1]));
+    const rr = blendClientMatches(scanClientMoodRoots(adv[2]));
+    if (rr && lr) {
+      return {
+        kind: rr.kind,
+        valence: Number((0.25 * lr.valence + 0.75 * rr.valence).toFixed(2)),
+        arousal: Number((0.25 * lr.arousal + 0.75 * rr.arousal).toFixed(2)),
+      };
+    }
+    if (rr) return rr;
+  }
+  return blendClientMatches(scanClientMoodRoots(label));
+}
+
+function inferClientMoodCoords(
+  label: string,
+  rawValence: unknown,
+  rawArousal: unknown,
+  rawKind?: string,
+): { valence: number; arousal: number } {
   const rv = Number(rawValence);
   const ra = Number(rawArousal);
-  const hasStoredVal = Number.isFinite(rv);
-  const hasStoredAro = Number.isFinite(ra);
-  const isDefaultFallback = hasStoredVal && rv === 0 && (!hasStoredAro || Math.abs(ra - 0.4) < 0.02);
-  if (hasStoredVal && !isDefaultFallback) {
-    return {
-      valence: Math.max(-1, Math.min(1, rv)),
-      arousal: hasStoredAro ? Math.max(0, Math.min(1, ra)) : 0.45,
-    };
-  }
-  const text = String(label || "");
-  for (const [root, v, a] of CLIENT_MOOD_ROOTS) {
-    if (text.includes(root)) return { valence: v, arousal: a };
+  const hasStoredVal = rawValence !== undefined && rawValence !== null && rawValence !== "" && Number.isFinite(rv);
+  const hasStoredAro = rawArousal !== undefined && rawArousal !== null && rawArousal !== "" && Number.isFinite(ra);
+  const isLegacyCustom = (!rawKind || rawKind === "custom") && (!hasStoredVal || (rv === 0 && (!hasStoredAro || Math.abs(ra - 0.4) < 0.02)));
+  const kindDef = rawKind && Object.prototype.hasOwnProperty.call(CLIENT_EMOTION_DEFS, rawKind) ? CLIENT_EMOTION_DEFS[rawKind] : null;
+  const isCompoundDefault = Boolean(
+    kindDef && hasStoredVal && hasStoredAro && /[的又与但却得]/.test(String(label || "")) &&
+    Math.abs(rv - kindDef[1]) < 0.01 && Math.abs(ra - kindDef[2]) < 0.01,
+  );
+  if (isLegacyCustom || isCompoundDefault || !hasStoredVal || !hasStoredAro) {
+    const resolved = resolveClientMoodPhrase(label);
+    if (resolved) return { valence: resolved.valence, arousal: resolved.arousal };
   }
   return {
     valence: hasStoredVal ? Math.max(-1, Math.min(1, rv)) : 0,
-    arousal: hasStoredAro ? Math.max(0, Math.min(1, ra)) : 0.42,
+    arousal: hasStoredAro ? Math.max(0, Math.min(1, ra)) : 0.4,
   };
 }
 
@@ -548,13 +780,13 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
       const valNow = Math.max(0, Math.min(1, base * factor));
       if (valNow < 0.08) continue;
       const label = row.mood_label || row.kind || "心境";
-      const coords = inferClientMoodCoords(label, row.valence, row.arousal);
+      const coords = inferClientMoodCoords(label, row.valence, row.arousal, row.kind);
       candidates.push({
         id: row.id,
         label,
         shortLabel: label.length > 5 ? `${label.slice(0, 5)}…` : label,
         reason: (row.reason || "").trim(),
-        color: CURVE_COLORS[candidates.length % CURVE_COLORS.length],
+        color: CURVE_COLORS[0],
         initAtNow: valNow,
         halfLifeH: Number(halfLifeH.toFixed(1)),
         valence: coords.valence,
@@ -565,13 +797,13 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
     const fallbackViews = [...(detail.value?.affects.active ?? []), ...(detail.value?.affects.echo ?? [])];
     for (const v of fallbackViews) {
       if (v.intensity < 0.08) continue;
-      const coords = inferClientMoodCoords(v.moodLabel, v.valence, v.arousal);
+      const coords = inferClientMoodCoords(v.moodLabel, v.valence, v.arousal, v.kind);
       candidates.push({
         id: v.id,
         label: v.moodLabel,
         shortLabel: v.moodLabel.length > 5 ? `${v.moodLabel.slice(0, 5)}…` : v.moodLabel,
         reason: (v.reason || "").trim(),
-        color: CURVE_COLORS[candidates.length % CURVE_COLORS.length],
+        color: CURVE_COLORS[0],
         initAtNow: Math.max(0, Math.min(1, v.intensity)),
         halfLifeH: 6,
         valence: coords.valence,
@@ -580,22 +812,32 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
     }
   }
 
-  const picked = candidates.sort((a, b) => b.initAtNow - a.initAtNow).slice(0, 6);
+  candidates.sort((a, b) => b.initAtNow - a.initAtNow || a.id.localeCompare(b.id));
+  const seenLabels = new Set<string>();
+  const picked: Array<Omit<AstrolabeItem, "angle">> = [];
+  for (const item of candidates) {
+    const key = item.label.trim().toLowerCase();
+    if (seenLabels.has(key)) continue;
+    seenLabels.add(key);
+    picked.push(item);
+    if (picked.length >= 6) break;
+  }
+
   const angled: AstrolabeItem[] = picked.map((item, idx) => {
-    const vNorm = item.valence || (idx % 2 === 0 ? 0.3 : -0.3);
+    const vNorm = Math.abs(item.valence) >= 0.06 ? item.valence : (idx % 2 === 0 ? 0.28 : -0.28);
     const angle = Math.atan2(-(item.arousal - 0.5) * 1.18, vNorm);
-    return { ...item, angle };
+    return { ...item, color: CURVE_COLORS[idx % CURVE_COLORS.length], angle };
   });
 
   // Repulsion solver to avoid overlapping stars (>= 30 deg separation)
-  const sorted = angled.slice().sort((a, b) => a.angle - b.angle);
+  const sortedByAngle = angled.slice().sort((a, b) => a.angle - b.angle || a.id.localeCompare(b.id));
   const minGap = (30 * Math.PI) / 180;
   for (let iter = 0; iter < 8; iter++) {
-    for (let i = 0; i < sorted.length; i++) {
-      const cur = sorted[i];
-      const nxt = sorted[(i + 1) % sorted.length];
+    for (let i = 0; i < sortedByAngle.length; i++) {
+      const cur = sortedByAngle[i];
+      const nxt = sortedByAngle[(i + 1) % sortedByAngle.length];
       let diff = nxt.angle - cur.angle;
-      if (i === sorted.length - 1) diff += Math.PI * 2;
+      if (i === sortedByAngle.length - 1) diff += Math.PI * 2;
       if (diff < minGap) {
         const push = (minGap - diff) * 0.5;
         cur.angle -= push;
@@ -603,7 +845,7 @@ const astrolabeItems = computed<AstrolabeItem[]>(() => {
       }
     }
   }
-  return sorted;
+  return angled;
 });
 
 function astrolabeValAt(item: AstrolabeItem, h: number): number {
@@ -2406,7 +2648,10 @@ onUnmounted(() => {
         @click="selectAgent(member.name)"
       >
         <span class="member-top">
-          <span class="mood-dot" :class="moodDotClass(member.multimodal.warmthHint)" />
+          <span
+            class="mood-dot"
+            :class="moodDotClass(member.name === selectedAgent && detail ? liveMoodTelemetry.warmthHint : member.multimodal.warmthHint)"
+          />
           <strong>{{ member.name }}</strong>
           <span v-if="member.paused" class="badge">暂停</span>
           <span v-if="member.hasPendingContinuation" class="badge badge-cont">续约</span>

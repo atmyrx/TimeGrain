@@ -301,11 +301,12 @@ function buildReflectPrompt({ agentId, personaExcerpt = '', currentState = {}, m
 8. 禁止引用不存在的 id；每个数组最多保留最值得的 1~3 条。
 9. 尊重「${agentId}」自身的人设底色与表达气质，提炼经验或兴趣苗头时贴合她本人的视角，不要套用千篇一律的通用模板。若新经历明确推翻或使某条已有经验不再适用，可在 retireExperienceIds 中填入其 id。
 10. 区分长期稳定偏好与一时状态：凡带有“今天/这会儿/这两天/刚忙完太累”等明显当下情境的临时表达（如“今天太累不想听长解释”），要么仅记入 affects/threads 而不写入 facts，要么写入 facts 时必须设置合理的 temporaryHours（如 12~72 小时自动过期），严禁将偶然情绪或短期状态固化为永久偏好。
+11. affects 中的 valence（暖意 -1~1，负为牵挂/紧绷/刺痛，正为温暖/欢喜/笃定）与 arousal（起伏 0~1，低为安宁沉静，高为激荡雀跃/焦灼）请按情绪真实体感填写。
 
 输出 JSON 结构：
 {
   "summary": "一句简短中文回顾（无变化写“暂无明显新变化”）",
-  "affects": [{ "mood": "自然中文情绪词", "reason": "具体原因", "intensity": 0.6 }],
+  "affects": [{ "mood": "自然中文情绪词", "reason": "具体原因", "intensity": 0.6, "valence": 0.7, "arousal": 0.65 }],
   "resolveAffectIds": [],
   "openThreads": [{ "title": "简短标题", "summary": "具体上下文", "kind": "follow_up|agreement|shared_event" }],
   "resolveThreadIds": [],
@@ -374,7 +375,7 @@ function isDuplicateAffect(existingActive, mood, reason) {
   return existingActive.some((a) => {
     const am = norm(a.mood_label);
     const ar = norm(a.reason);
-    if (nm && am && nm === am && (!nr || !ar || ar.includes(nr) || nr.includes(ar))) return true;
+    if (nm && am && nm === am) return true;
     if (nr && ar && nr.length >= 6 && ar.length >= 6 && (ar.includes(nr) || nr.includes(ar))) return true;
     return false;
   });
@@ -449,6 +450,8 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
         mood,
         reason,
         intensity,
+        valence: item?.valence,
+        arousal: item?.arousal,
         now
       });
       activeAffects.push(row);

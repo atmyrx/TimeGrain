@@ -424,6 +424,7 @@ function createAgentSoulV8Router(options = {}) {
         active: affectProj.active,
         echo: affectProj.echo,
         mixed: affectProj.mixed,
+        astrolabe: coreAffect.buildAstrolabeNodes(allAffects, now, 6),
         raw: allAffects.slice(0, 40)
       },
       facts: store.listFacts(agentId, { includeInactive: true, now }),

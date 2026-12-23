@@ -593,8 +593,9 @@ function createAgentSoulPlugin(options = {}) {
         paused: meta.paused === 1,
         multimodal,
         affects: {
-          active: proj.active.slice(0, 5).map(attachHalfLife),
-          echo: proj.echo.slice(0, 4).map(attachHalfLife)
+          active: proj.active.slice(0, 8).map(attachHalfLife),
+          echo: proj.echo.slice(0, 6).map(attachHalfLife),
+          astrolabe: coreAffect.buildAstrolabeNodes(allAffects, now, 6)
         },
         threads: openThreads.slice(0, 4).map((t) => ({
           id: t.id,
