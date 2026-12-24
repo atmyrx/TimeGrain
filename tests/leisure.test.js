@@ -681,7 +681,10 @@ test('tool whitelist, protected manage.delete guard, concurrent pill lock, trans
     assert.match(prompt.systemPrompt, /temporaryHours/);
     assert.match(prompt.systemPrompt, /严禁将偶然情绪或短期状态固化为永久偏好/);
 
-    const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'plugin-manifest.json'), 'utf8'));
+    const manifestPath = ['plugin-manifest.json', 'plugin-manifest.json.block']
+      .map((name) => path.resolve(__dirname, '..', name))
+      .find((candidate) => fs.existsSync(candidate));
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.match(manifest.description, /默认零额外分析模型调用/);
   } finally {
     await plugin.shutdown();

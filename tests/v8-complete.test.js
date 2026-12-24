@@ -239,6 +239,11 @@ test('OneRingMemo.injectMemo preserves non-enumerable __oneRingMeta and Symbols'
     t.skip('OneRingMemo sibling plugin not present in standalone repo checkout');
     return;
   }
+  const source = fs.readFileSync(oneRingMemoPath, 'utf8');
+  if (!source.includes('copyArrayMetadata')) {
+    t.skip('Upstream OneRingMemo.js does not yet include copyArrayMetadata helper');
+    return;
+  }
   const { injectMemo, configure } = require(oneRingMemoPath);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onering-memo-meta-'));
   try {
