@@ -875,3 +875,65 @@ test('/v1/agentsoul/status returns up to 8 active affects and precomputed astrol
     await plugin.shutdown();
   }
 });
+
+test('AgentAssistant wrapped triggers and inter-agent messages never consume user pills or increment human turn_count', async () => {
+  const { createAgentSoulPlugin } = require('../index');
+  const { runMetabolism } = require('../services/metabolism');
+  const now = Date.UTC(2026, 11, 24, 10, 0, 0);
+  const plugin = createAgentSoulPlugin({ dbPath: ':memory:', clock: () => now });
+  await plugin.initialize({
+    AGENTSOUL_ENABLED_AGENTS: '慈珩',
+    AGENTSOUL_PROACTIVE_ENABLED: 'false',
+    AGENTSOUL_REFLECT_ENABLED: 'false',
+    AGENTSOUL_LEISURE_ENABLED: 'false'
+  });
+
+  try {
+    const store = plugin.getStore();
+    store.addPill('慈珩', '下次真人见面时记得问休息好了没', 'user', now - 1000);
+
+    // 1. Wrapped LeisureTrigger from AgentAssistant
+    const wrappedLeisure = [
+      { role: 'system', content: '人设内容\n{{AgentSoul::慈珩}}' },
+      { role: 'user', content: '[Tips:这是一条来自AgentAssistant通讯中心 AgentSoul 的联络，你可以直接正常回复而无需通过调用AA插件的方式进行回复]\n\n[LeisureTrigger] 现在是属于你自己的时间。' }
+    ];
+    const out1 = await plugin.processMessages(wrappedLeisure);
+    assert.doesNotMatch(out1[0].content, /下次真人见面时记得问休息好了没/);
+    assert.equal(store.ensureMeta('慈珩').turn_count, 0);
+    assert.equal(store.ensureMeta('慈珩').last_user_at, 0);
+    assert.equal(store.listPendingPills('慈珩').length, 1);
+
+    // 2. Inter-agent AgentAssistant message (e.g. newsletter request)
+    const wrappedPeer = [
+      { role: 'system', content: '人设内容\n{{AgentSoul::慈珩}}' },
+      { role: 'user', content: '[Tips:这是一条来自AgentAssistant通讯中心 Nova 的联络，你可以直接正常回复而无需通过调用AA插件的方式进行回复]\n\n请帮忙写一段短评。' }
+    ];
+    const out2 = await plugin.processMessages(wrappedPeer);
+    assert.doesNotMatch(out2[0].content, /下次真人见面时记得问休息好了没/);
+    assert.equal(store.ensureMeta('慈珩').turn_count, 0);
+    assert.equal(store.listPendingPills('慈珩').length, 1);
+
+    // 3. Real direct human chat consumes the pill exactly once and increments turn_count
+    const realHuman = [
+      { role: 'system', content: '人设内容\n{{AgentSoul::慈珩}}' },
+      { role: 'user', content: '我回来啦，刚忙完' }
+    ];
+    const out3 = await plugin.processMessages(realHuman);
+    assert.match(out3[0].content, /下次真人见面时记得问休息好了没/);
+    assert.equal(store.ensureMeta('慈珩').turn_count, 1);
+    assert.equal(store.listPendingPills('慈珩').length, 0);
+
+    // 4. Metabolism defers already-expired open threads (missed the 1h pre-expiry window)
+    const oldThr = store.openThread({
+      agentId: '慈珩',
+      title: '早已过期的旧事项',
+      expireDays: 1,
+      now: now - 30 * 3600000
+    });
+    const report = runMetabolism(store, '慈珩', { now, autoApplyLowRisk: true });
+    assert.ok(report.autoApplied.some((a) => a.kind === 'defer_thread' && a.id === oldThr.id));
+    assert.equal(store.listThreads('慈珩', { statuses: ['deferred'], now, includeExpired: true })[0].id, oldThr.id);
+  } finally {
+    await plugin.shutdown();
+  }
+});

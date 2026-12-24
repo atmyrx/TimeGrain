@@ -10,6 +10,13 @@ const TRIGGER_PREFIXES = Object.freeze([
   '[LeisureTrigger]'
 ]);
 
+const HOST_WRAPPER_PREFIX_RE = /^(?:\[(?:Tips:这是一条来自AgentAssistant通讯中心[^\]]*|定时通讯上下文:[^\]]*|系统提示:[^\]]*)\]\s*)+/i;
+const INTER_AGENT_WRAPPER_RE = /^(?:\[Tips:这是一条来自AgentAssistant通讯中心|\[定时通讯上下文:)/i;
+
+function stripHostWrapperPrefixes(text) {
+  return String(text || '').trim().replace(HOST_WRAPPER_PREFIX_RE, '').trim();
+}
+
 function cleanName(value) {
   if (typeof value !== 'string') return null;
   const s = value.trim();
@@ -146,7 +153,11 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
 
   const lastUserText = getLastUserText(messages);
   const trimmedUser = lastUserText.trim();
-  const isProactiveTrigger = TRIGGER_PREFIXES.some((prefix) => trimmedUser.startsWith(prefix));
+  const unwrappedUser = stripHostWrapperPrefixes(trimmedUser);
+  const isInterAgentCall = INTER_AGENT_WRAPPER_RE.test(trimmedUser);
+  const isProactiveTrigger = TRIGGER_PREFIXES.some(
+    (prefix) => trimmedUser.startsWith(prefix) || unwrappedUser.startsWith(prefix)
+  );
   const isGroup =
     meta?.isGroup === true ||
     requestConfig?.isGroup === true ||
@@ -154,6 +165,7 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
     Boolean(requestConfig?.groupId);
   const isBackground =
     isProactiveTrigger ||
+    isInterAgentCall ||
     requestConfig?.background === true ||
     requestConfig?.isCron === true ||
     requestConfig?.internalTask === true;
@@ -164,15 +176,18 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
     conversationId,
     isGroup,
     isBackground,
+    isInterAgentCall,
     isProactiveTrigger,
     isRealUserDirect: Boolean(agentName && !isGroup && !isBackground && trimmedUser.length > 0),
     lastUserText,
+    unwrappedUserText: unwrappedUser,
     systemText: collectSystemText(messages)
   };
 }
 
 module.exports = {
   TRIGGER_PREFIXES,
+  stripHostWrapperPrefixes,
   cleanName,
   getTextContent,
   collectSystemText,

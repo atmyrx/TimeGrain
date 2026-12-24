@@ -13,7 +13,7 @@ const { createMemoryBridge } = require('./services/memory-bridge');
 const { createScheduler } = require('./services/scheduler');
 const { createEventHooks } = require('./services/event-hooks');
 const { createReflector } = require('./services/reflector');
-const { createLeisureEngine } = require('./services/leisure');
+const { createLeisureEngine, loadToolCallRecordStore, queryRecentToolCalls } = require('./services/leisure');
 const { runMetabolism, applyMetabolismProposal } = require('./services/metabolism');
 const createAgentSoulV8Router = require('./routes/admin');
 
@@ -69,12 +69,13 @@ function loadEnvFile(envPath) {
 
 const QUIET_SKIP_RE = /\[\[QuietSkip\]\]/i;
 
-function createVcpAgentDispatcher(dependencies = {}) {
+function createVcpAgentDispatcher(dependencies = {}, { projectRoot = '', toolCallRecordStore = null, clock = Date.now } = {}) {
   return async ({ agentId, prompt }) => {
     const agentAssistant = dependencies?.pluginManager?.getServiceModule?.('AgentAssistant');
     if (!agentAssistant || typeof agentAssistant.processToolCall !== 'function') {
       return false;
     }
+    const startedAt = clock();
     const fullPrompt = `${prompt}\n\n（若真有想说的话，请用你平时的方式调用 TopicSponsor 联系主人；若此刻没什么可说的，安静回复 [[QuietSkip]] 即可，不必勉强发送。）`;
     const result = await agentAssistant.processToolCall({
       agent_name: agentId,
@@ -82,12 +83,22 @@ function createVcpAgentDispatcher(dependencies = {}) {
       maid: 'AgentSoul',
       temporary_contact: 'true'
     });
+    const endNow = clock();
     if (result && typeof result === 'object' && result.status === 'error') {
       return false;
     }
     const text = typeof result === 'string' ? result : String(result?.result || result?.message || '');
     if (QUIET_SKIP_RE.test(text)) {
       return false;
+    }
+    const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
+    const toolQuery = queryRecentToolCalls(recStore, {
+      agentId,
+      sinceMs: startedAt - 2000,
+      untilMs: endNow + 1000
+    });
+    if (toolQuery.available) {
+      return toolQuery.tools.some((t) => /^(?:TopicSponsor|AgentMessage)$/i.test(t));
     }
     return true;
   };
@@ -153,12 +164,21 @@ function createAgentSoulPlugin(options = {}) {
 
     store = openSoulDb(dbPath, { clock });
 
+    const projectRoot = options.projectRoot || path.resolve(__dirname, '..', '..');
     memoryBridge = createMemoryBridge(dependencies?.contextBridge || null);
     scheduler = createScheduler({
       store,
       clock,
       rng: options.rng,
-      dispatcher: options.dispatcher || (dependencies?.pluginManager ? createVcpAgentDispatcher(dependencies) : null),
+      dispatcher: options.dispatcher || (
+        dependencies?.pluginManager
+          ? createVcpAgentDispatcher(dependencies, {
+              projectRoot,
+              toolCallRecordStore: options.toolCallRecordStore || null,
+              clock
+            })
+          : null
+      ),
       config: {
         enabled: runtimeConfig.proactiveEnabled,
         quietStart: cfg.AGENTSOUL_QUIET_START || '23:00',
@@ -172,7 +192,6 @@ function createAgentSoulPlugin(options = {}) {
       }
     });
     eventHooks = createEventHooks({ store, scheduler, clock, rng: options.rng });
-    const projectRoot = options.projectRoot || path.resolve(__dirname, '..', '..');
     const defaultDailyNoteRoot = fs.existsSync(path.join(projectRoot, 'dailynote'))
       ? path.join(projectRoot, 'dailynote')
       : path.join(projectRoot, 'DailyNote');
@@ -263,7 +282,8 @@ function createAgentSoulPlugin(options = {}) {
       const now = clock();
       const agentId = identity.agentName;
       const meta = store.ensureMeta(agentId, now);
-      const scene = detectScene(identity.lastUserText);
+      const effectiveUserText = identity.unwrappedUserText || identity.lastUserText;
+      const scene = detectScene(effectiveUserText);
       const paused = meta.paused === 1;
 
       const pills = identity.isRealUserDirect && !paused
@@ -325,7 +345,7 @@ function createAgentSoulPlugin(options = {}) {
           paused,
           now,
           budget: runtimeConfig.budget,
-          queryText: identity.lastUserText,
+          queryText: effectiveUserText,
           scoreItems: memoryBridge ? memoryBridge.scoreItemsForTurn : null
         });
 

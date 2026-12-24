@@ -184,3 +184,115 @@ test('scheduler maxPerTick limits wakes per tick and expireStaleProactive releas
     store.close();
   }
 });
+
+test('openThread null followUp stays unscheduled, shared_event skips echo, and used dedup keys never block later candidates', async () => {
+  const day = new Date(2026, 11, 24, 10, 0, 0).getTime();
+  const store = openSoulDb(':memory:', { clock: () => day });
+  const dispatched = [];
+  try {
+    store.ensureMeta('慈珩', day - 10 * HOUR_MS);
+    const tNull = store.openThread({ agentId: '慈珩', title: '未排期事项', followUpAfterHours: null, now: day - HOUR_MS });
+    const tEmpty = store.openThread({ agentId: '慈珩', title: '空字符串事项', followUpAfterHours: '', now: day - HOUR_MS });
+    const tShared = store.openThread({ agentId: '慈珩', kind: 'shared_event', title: '共同经历', followUpAfterHours: 0, now: day - HOUR_MS });
+    assert.equal(tNull.follow_up_after, null);
+    assert.equal(tEmpty.follow_up_after, null);
+    assert.equal(tShared.follow_up_after, day - HOUR_MS);
+
+    // Explicitly scheduled thread triggers echo once
+    const tScheduled = store.openThread({ agentId: '慈珩', title: '明确预约', followUpAfterHours: 0, now: day - HOUR_MS });
+    // Clear follow_up via updateThread with empty string
+    const updated = store.updateThread('慈珩', tEmpty.id, { followUpAfterHours: '' }, day);
+    assert.equal(updated.follow_up_after, null);
+
+    // Also create a shareable completed work
+    store.addWork({ agentId: '慈珩', title: '已完成诗作', stage: 'completed', originKind: 'original', contentText: '风起青萍' });
+
+    const scheduler = createScheduler({
+      store,
+      clock: () => day,
+      rng: () => 0.99,
+      dispatcher: async (item) => {
+        dispatched.push(item);
+        return true;
+      },
+      config: { enabled: true, maxDailyGlobal: 3, maxPerTick: 1, agentCooldownHours: 6, quietStart: '23:00', quietEnd: '08:30' }
+    });
+
+    const first = await scheduler.evaluateTick(day);
+    assert.equal(first.status, 'ok');
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].kind, 'echo');
+    assert.equal(dispatched[0].refId, tScheduled.id);
+
+    // After cooldown, already-echoed open thread must NOT block the unshared work candidate
+    const preview = await scheduler.evaluateTick(day + 7 * HOUR_MS, { dryRun: true });
+    assert.equal(preview.actions.length, 1);
+    assert.equal(preview.actions[0].kind, 'share');
+
+    const second = await scheduler.evaluateTick(day + 7 * HOUR_MS);
+    assert.equal(second.status, 'ok');
+    assert.equal(dispatched.length, 2);
+    assert.equal(dispatched[1].kind, 'share');
+  } finally {
+    store.close();
+  }
+});
+
+test('proactive dispatcher verifies real delivery tool calls when toolCallRecordStore is available', async () => {
+  const day = new Date(2026, 11, 24, 14, 0, 0).getTime();
+  let recordedTools = [];
+  const fakeRecordStore = {
+    query() {
+      return {
+        records: recordedTools.map((toolName) => ({
+          maid: '慈珩',
+          toolName,
+          timestamp: day
+        }))
+      };
+    }
+  };
+  const fakePluginManager = {
+    getServiceModule(name) {
+      if (name !== 'AgentAssistant') return null;
+      return {
+        async processToolCall() {
+          return { status: 'success', result: '只是自言自语一句，没真发消息' };
+        }
+      };
+    }
+  };
+
+  const plugin = createAgentSoulPlugin({
+    dbPath: ':memory:',
+    clock: () => day,
+    rng: () => 0.99,
+    toolCallRecordStore: fakeRecordStore
+  });
+  await plugin.initialize(
+    { AGENTSOUL_ENABLED_AGENTS: '慈珩', AGENTSOUL_PROACTIVE_ENABLED: 'true', AGENTSOUL_QUIET_START: '23:00', AGENTSOUL_QUIET_END: '08:30' },
+    { pluginManager: fakePluginManager }
+  );
+
+  try {
+    const store = plugin.getStore();
+    store.ensureMeta('慈珩', day - 2 * HOUR_MS);
+    const work = store.addWork({ agentId: '慈珩', title: '待分享笔记', stage: 'completed', originKind: 'original', contentText: '内容正文' });
+
+    // No TopicSponsor call recorded -> skipped (NOT sent, work NOT marked shared)
+    const r1 = await plugin.getScheduler().evaluateTick(day);
+    assert.equal(r1.actions[0].status, 'skipped');
+    assert.equal(store.listWorks('慈珩', { shareableOnly: true }).length, 1);
+
+    // Prepare a second work and record TopicSponsor -> marked sent and shared
+    store.addWork({ agentId: '慈珩', title: '第二篇笔记', stage: 'completed', originKind: 'original', contentText: '第二篇正文' });
+    store.setPaused('慈珩', false, day);
+    recordedTools = ['TopicSponsor'];
+    const r2 = await plugin.getScheduler().evaluateTick(day + 7 * HOUR_MS);
+    assert.equal(r2.actions.length, 1);
+    assert.equal(r2.actions[0].status, 'sent');
+    assert.ok(r2.actions[0].refId !== work.id);
+  } finally {
+    await plugin.shutdown();
+  }
+});

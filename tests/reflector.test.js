@@ -483,3 +483,91 @@ test('reflector applies error backoff, normalizes /v1 endpoints, and guards dyna
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('reflector accepts empty array JSON, paginates same-mtime diaries with composite cursor, corroborates experiences by id, and dedups interest proposals', async () => {
+  const { parseReflectJson } = require('../services/reflector');
+  assert.deepEqual(parseReflectJson('[]'), { summary: '暂无明显新变化' });
+  assert.deepEqual(parseReflectJson('```json\n[]\n```'), { summary: '暂无明显新变化' });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asv8-reflect-cursor-'));
+  const dnDir = path.join(tmpDir, 'dn', '慈珩');
+  fs.mkdirSync(dnDir, { recursive: true });
+  const sameTimeSec = Math.floor(Date.parse('2026-12-24T08:00:00+08:00') / 1000);
+  for (let i = 1; i <= 7; i++) {
+    const file = path.join(dnDir, `2026-12-24-0${i}_00_00.txt`);
+    fs.writeFileSync(file, `第 ${i} 篇同时间戳日记`, 'utf8');
+    fs.utimesSync(file, sameTimeSec, sameTimeSec);
+  }
+
+  let now = Date.parse('2026-12-24T12:00:00+08:00');
+  const store = openSoulDb(':memory:', { clock: () => now });
+  const seenFiles = [];
+  try {
+    const exp = store.addExperience({
+      agentId: '慈珩',
+      scene: 'casual',
+      triggerCue: '对方疲惫时',
+      guidance: '回答先给结论再展开细节',
+      status: 'trial',
+      now: now - 5 * 3600000
+    });
+    // Seed an existing pending interest proposal for the same topic with different summary wording
+    store.addMetabolismProposal({
+      agentId: '慈珩',
+      kind: 'reflector_interest_idea',
+      summary: '反刍发现新兴趣苗头：「宋瓷釉色」（旧理由）',
+      proposed: { topic: '宋瓷釉色', reason: '旧理由' },
+      now: now - 3600000
+    });
+
+    const reflector = createReflector({
+      store,
+      clock: () => now,
+      projectRoot: tmpDir,
+      oneRingDir: path.join(tmpDir, 'onering'),
+      dailyNoteRoot: path.join(tmpDir, 'dn'),
+      agentDir: path.join(tmpDir, 'ag'),
+      config: { enabled: true, model: 'mock', idleMinutes: 15, cooldownMinutes: 30, targetAgents: ['慈珩'] },
+      llmCaller: async ({ userPrompt }) => {
+        const matches = Array.from(userPrompt.matchAll(/【日记：(2026-12-24-0\d_00_00\.txt)】/g)).map((m) => m[1]);
+        seenFiles.push(...matches);
+        if (seenFiles.length === 6) {
+          return JSON.stringify({
+            summary: '第一批6篇同时间戳日记',
+            supportExperienceIds: [{ id: exp.id, note: '对方累时直接给结论获好评' }],
+            interestProposals: [{ topic: '宋瓷釉色', reason: '换个理由不应重复提案' }]
+          });
+        }
+        return JSON.stringify({ summary: '第二批最后1篇日记' });
+      }
+    });
+
+    const b1 = await reflector.reflectAgent('慈珩', { force: true });
+    assert.equal(b1.status, 'ok');
+    assert.equal(b1.inputDiaries, 6);
+    assert.equal(b1.applied.hasMoreDiaries, true);
+    assert.equal(b1.applied.lastDiaryFile, '2026-12-24-06_00_00.txt');
+    // Experience corroborated by ID -> auto-promoted to active by metabolism
+    assert.equal(store.listExperiences('慈珩', { statuses: ['active'] }).length, 1);
+    assert.equal(store.listExperiences('慈珩', { statuses: ['active'] })[0].support_count, 2);
+    // Duplicate interest proposal suppressed
+    const intProps = store.listMetabolismProposals('慈珩', { statuses: ['pending'] }).filter((p) => p.kind === 'reflector_interest_idea');
+    assert.equal(intProps.length, 1);
+
+    const b2 = await reflector.reflectAgent('慈珩', { force: true });
+    assert.equal(b2.status, 'ok');
+    assert.equal(b2.inputDiaries, 1);
+    assert.deepEqual(seenFiles, [
+      '2026-12-24-01_00_00.txt',
+      '2026-12-24-02_00_00.txt',
+      '2026-12-24-03_00_00.txt',
+      '2026-12-24-04_00_00.txt',
+      '2026-12-24-05_00_00.txt',
+      '2026-12-24-06_00_00.txt',
+      '2026-12-24-07_00_00.txt'
+    ]);
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

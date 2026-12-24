@@ -1004,6 +1004,12 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
   }
 
   // --- Threads & Shared Events ---
+  function parseOptionalHours(val) {
+    if (val === undefined || val === null || typeof val === 'boolean' || String(val).trim() === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
   function openThread({
     agentId,
     conversationId = 'default',
@@ -1017,8 +1023,9 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw new Error('thread title is required');
     const id = makeId('thr');
-    const followUpAfter = Number.isFinite(Number(followUpAfterHours)) && Number(followUpAfterHours) >= 0
-      ? now + Math.round(Number(followUpAfterHours) * HOUR_MS)
+    const parsedHours = parseOptionalHours(followUpAfterHours);
+    const followUpAfter = parsedHours !== null
+      ? now + Math.round(parsedHours * HOUR_MS)
       : null;
     const expiresAt = expireDays > 0 ? now + Math.round(expireDays * 24 * HOUR_MS) : now + DEFAULT_THREAD_EXPIRE_MS;
     db.prepare(`
@@ -1033,8 +1040,11 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     if (!row) return null;
     const nextTitle = updates.title !== undefined ? String(updates.title).trim() : row.title;
     const nextSummary = updates.summary !== undefined ? String(updates.summary).trim() : row.summary;
+    const parsedUpdateHours = updates.followUpAfterHours !== undefined
+      ? parseOptionalHours(updates.followUpAfterHours)
+      : undefined;
     const nextFollowUp = updates.followUpAfterHours !== undefined
-      ? (updates.followUpAfterHours === null ? null : now + Math.round(Number(updates.followUpAfterHours) * HOUR_MS))
+      ? (parsedUpdateHours !== null ? now + Math.round(parsedUpdateHours * HOUR_MS) : null)
       : row.follow_up_after;
     db.prepare(`
       UPDATE threads SET title = ?, summary = ?, follow_up_after = ?, updated_at = ?
@@ -1071,14 +1081,20 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return { thread: db.prepare('SELECT * FROM threads WHERE id = ?').get(threadId), resolvedAffects: 0 };
   }
 
-  function listThreads(agentId, { statuses = ['open'], now = nowMs(), respectCooldown = false, cooldownMs = DEFAULT_MENTION_COOLDOWN_MS } = {}) {
+  function listThreads(agentId, { statuses = ['open'], now = nowMs(), respectCooldown = false, cooldownMs = DEFAULT_MENTION_COOLDOWN_MS, includeExpired = false } = {}) {
     const placeholders = statuses.map(() => '?').join(',');
-    const rows = db.prepare(`
-      SELECT * FROM threads
-      WHERE agent_id = ? AND status IN (${placeholders})
-        AND (expires_at IS NULL OR expires_at > ?)
-      ORDER BY updated_at DESC
-    `).all(agentId, ...statuses, now);
+    const rows = includeExpired
+      ? db.prepare(`
+          SELECT * FROM threads
+          WHERE agent_id = ? AND status IN (${placeholders})
+          ORDER BY updated_at DESC
+        `).all(agentId, ...statuses)
+      : db.prepare(`
+          SELECT * FROM threads
+          WHERE agent_id = ? AND status IN (${placeholders})
+            AND (expires_at IS NULL OR expires_at > ?)
+          ORDER BY updated_at DESC
+        `).all(agentId, ...statuses, now);
     if (!respectCooldown) return rows;
     return rows.filter((t) => !t.last_mentioned_at || now - t.last_mentioned_at >= cooldownMs);
   }
@@ -1418,6 +1434,13 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     `).run(cutoff).changes;
   }
 
+  function hasProactiveDedup(dedupKey) {
+    if (!dedupKey) return false;
+    return Boolean(
+      db.prepare('SELECT 1 FROM proactive_log WHERE dedup_key = ? LIMIT 1').get(String(dedupKey))
+    );
+  }
+
   function countGlobalProactiveToday(now = nowMs()) {
     const start = dayStartMs(now);
     return db.prepare(`
@@ -1719,6 +1742,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     reserveProactive,
     finishProactive,
     expireStaleProactive,
+    hasProactiveDedup,
     countGlobalProactiveToday,
     addMilestone,
     listMilestones,

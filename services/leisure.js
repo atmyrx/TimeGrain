@@ -844,5 +844,7 @@ module.exports = {
   SAFE_OFFICIAL_VABILITIES,
   KNOWN_TOOLS,
   discoverAvailableTools,
+  loadToolCallRecordStore,
+  queryRecentToolCalls,
   createLeisureEngine
 };

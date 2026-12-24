@@ -242,8 +242,8 @@ function collectOneRingMessages(oneRingDir, agentId, { sinceId = 0, sinceMs = 0,
   return result;
 }
 
-function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, maxFiles = 6, recentWindowDays = 0 } = {}) {
-  const result = { diaries: [], latestMtimeMs: 0, lastConsumedMtimeMs: sinceMs, hasMoreDiaries: false };
+function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, sinceFile = '', maxFiles = 6, recentWindowDays = 0 } = {}) {
+  const result = { diaries: [], latestMtimeMs: 0, lastConsumedMtimeMs: sinceMs, lastConsumedFile: sinceFile, hasMoreDiaries: false };
   if (!dailyNoteRoot || !agentId) return result;
   const dir = path.join(dailyNoteRoot, agentId);
   if (!fs.existsSync(dir)) return result;
@@ -264,7 +264,7 @@ function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, maxFiles = 
       if (!stat.isFile()) continue;
       const mtimeMs = Math.floor(stat.mtimeMs);
       if (mtimeMs > result.latestMtimeMs) result.latestMtimeMs = mtimeMs;
-      if (mtimeMs <= sinceMs) continue;
+      if (mtimeMs < sinceMs || (mtimeMs === sinceMs && (!sinceFile || name <= sinceFile))) continue;
       entries.push({ name, fullPath, mtimeMs });
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
@@ -272,6 +272,7 @@ function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, maxFiles = 
     result.hasMoreDiaries = entries.length > picked.length;
     if (picked.length > 0) {
       result.lastConsumedMtimeMs = picked[picked.length - 1].mtimeMs;
+      result.lastConsumedFile = picked[picked.length - 1].name;
     }
     for (const item of picked) {
       const content = clamp(fs.readFileSync(item.fullPath, 'utf8'), 1200);
@@ -288,20 +289,23 @@ function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, maxFiles = 
   return result;
 }
 
-function getDiarySinceMs(store, agentId, meta) {
+function getDiaryCursor(store, agentId, meta) {
   try {
     const logs = store.listReflectionLogs(agentId, 5);
     const latestOk = logs.find((l) => l.status === 'ok');
     if (latestOk?.applied_json) {
       const applied = JSON.parse(latestOk.applied_json);
       if (applied?.hasMoreDiaries === true && Number(applied.lastDiaryMtimeMs) > 0) {
-        return Number(applied.lastDiaryMtimeMs);
+        return {
+          sinceMs: Number(applied.lastDiaryMtimeMs),
+          sinceFile: String(applied.lastDiaryFile || '')
+        };
       }
     }
   } catch {
     // Fall back to last_reflect_at
   }
-  return meta?.last_reflect_at || 0;
+  return { sinceMs: meta?.last_reflect_at || 0, sinceFile: '' };
 }
 
 function readPersonaExcerpt(agentDir, agentId) {
@@ -331,7 +335,7 @@ function buildReflectPrompt({ agentId, personaExcerpt = '', currentState = {}, m
 你的任务是：阅读新增对话流水与新写日记，查漏补缺——看看有哪些**真实发生、值得延续**的变化被主对话漏记了，并按严格边界输出 JSON。
 
 铁律：
-1. **宁缺毋滥**：普通寒暄、工具排错琐碎过程、没有新变化的对话，直接返回空数组。绝不脑补、绝不为了凑数制造情绪或偏好。
+1. **宁缺毋滥**：普通寒暄、工具排错琐碎过程、没有新变化的对话，直接返回各列表均为空的 JSON 对象（summary 写“暂无明显新变化”）。绝不脑补、绝不为了凑数制造情绪或偏好。
 2. **只输出纯 JSON**，不要 Markdown 解释文字。
 3. 不直接修改个人约定（boundary，兼容历史数据）或核心身份（core_identity）。只有对话中有具体依据、确需用户确认的个人约定或核心认知变动，才放进 protectedProposals 并注明依据。不要从一般性建议或旧版行为模板推导新的统一相处规则，也不要替用户确认推测。
 4. 个人兴趣只能放进 interestProposals（进待审批建议），不得直接新增活跃兴趣。
@@ -339,7 +343,7 @@ function buildReflectPrompt({ agentId, personaExcerpt = '', currentState = {}, m
 6. 若对话/日记明确表明某条已有事实已过时或不再成立，可在 revokeFactIds 中填入其 id（受保护项会自动转为待审提案）。
 7. 若已有事实中存在不同 key 但意思重叠/重复的多条记录，可在 mergeFacts 中指定 keepId、dropIds 与 mergedValue 合并精炼（含受保护项时会自动转为待审提案）。
 8. 禁止引用不存在的 id；每个数组最多保留最值得的 1~3 条。
-9. 尊重「${agentId}」自身的人设底色与表达气质，提炼经验或兴趣苗头时贴合她本人的视角，不要套用千篇一律的通用模板。若新经历明确推翻或使某条已有经验不再适用，可在 retireExperienceIds 中填入其 id。
+9. 尊重「${agentId}」自身的人设底色与表达气质，提炼经验或兴趣苗头时贴合她本人的视角，不要套用千篇一律的通用模板。若新经历再次印证了【当前已有状态】中的某条已有经验（experiences），请将其 id 填入 supportExperienceIds（或 { "id": "...", "note": "本次印证依据" }）累加印证次数，不要换个措辞在 experiences 中重复新建。若新经历明确推翻或使某条已有经验不再适用，可在 retireExperienceIds 中填入其 id。
 10. 区分长期稳定偏好与一时状态：凡带有“今天/这会儿/这两天/刚忙完太累”等明显当下情境的临时表达（如“今天太累不想听长解释”），要么仅记入 affects/threads 而不写入 facts，要么写入 facts 时必须设置合理的 temporaryHours（如 12~72 小时自动过期），严禁将偶然情绪或短期状态固化为永久偏好。
 11. affects 中的 valence（暖意 -1~1，负为牵挂/紧绷/刺痛，正为温暖/欢喜/笃定）与 arousal（起伏 0~1，低为安宁沉静，高为激荡雀跃/焦灼）请按情绪真实体感填写。
 
@@ -354,6 +358,7 @@ function buildReflectPrompt({ agentId, personaExcerpt = '', currentState = {}, m
   "revokeFactIds": [],
   "mergeFacts": [{ "keepId": "保留id", "dropIds": ["冗余id"], "mergedValue": "合并精炼后的内容", "reason": "合并原因" }],
   "experiences": [{ "scene": "global|casual|technical", "trigger": "触发场景", "guidance": "可复用做法", "note": "依据" }],
+  "supportExperienceIds": [],
   "retireExperienceIds": [],
   "milestones": [{ "title": "纪念日标题", "eventDate": "YYYY-MM-DD", "note": "说明", "annual": false }],
   "familyPulse": "",
@@ -392,6 +397,16 @@ function parseReflectJson(rawText) {
   if (!raw) throw new Error('反刍模型返回为空');
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : raw;
+  if (candidate.startsWith('[')) {
+    try {
+      const arr = JSON.parse(candidate);
+      if (Array.isArray(arr) && arr.length === 0) {
+        return { summary: '暂无明显新变化' };
+      }
+    } catch {
+      // Fall through to object extraction / standard error reporting.
+    }
+  }
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
   if (start === -1 || end === -1 || end <= start) {
@@ -454,6 +469,16 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
   const existingInterestSet = new Set(existingInterests.map((i) => norm(i.topic)));
   const pendingProposals = store.listMetabolismProposals(agentId, { statuses: ['pending'] });
   const pendingSummarySet = new Set(pendingProposals.map((p) => `${p.kind}::${norm(p.summary)}`));
+  for (const p of pendingProposals) {
+    if (p.kind !== 'reflector_interest_idea') continue;
+    try {
+      const prop = JSON.parse(p.proposed_json || '{}');
+      const nt = norm(prop?.topic);
+      if (nt) existingInterestSet.add(nt);
+    } catch {
+      // Ignore malformed legacy proposal JSON.
+    }
+  }
 
   const queueProposal = ({ kind, targetIds = [], summary, proposed }) => {
     const sig = `${kind}::${norm(summary)}`;
@@ -705,6 +730,30 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
     }
   }
 
+  for (const rawItem of asArray(parsed.supportExperienceIds, 3)) {
+    const eid = String(typeof rawItem === 'string' ? rawItem : rawItem?.id || '').trim();
+    const note = typeof rawItem === 'object' && rawItem ? String(rawItem.note || '').trim() : '';
+    if (!eid || !existingExpIds.has(eid)) continue;
+    if (dryRun) {
+      applied.supportedExperiences.push({ id: eid, note, dryRun: true });
+    } else {
+      const res = store.supportExperience(agentId, eid, {
+        evidenceNote: note ? `闲时反刍印证：${note}` : '闲时反刍再次印证',
+        now
+      });
+      if (res?.experience) {
+        existingExpSupport.set(eid, res.experience.support_count);
+        applied.supportedExperiences.push({
+          id: eid,
+          scene: res.experience.scene,
+          guidance: res.experience.behavior_guidance,
+          supportCount: res.experience.support_count,
+          incremented: res.incremented
+        });
+      }
+    }
+  }
+
   for (const rawId of asArray(parsed.retireExperienceIds, 3)) {
     const eid = String(rawId || '').trim();
     if (!eid || !existingExpIds.has(eid)) continue;
@@ -942,9 +991,10 @@ function createReflector({
       now,
       probeCache: force ? null : oneRingProbeCache
     });
-    const diarySinceMs = getDiarySinceMs(store, agentId, meta);
+    const diaryCursor = getDiaryCursor(store, agentId, meta);
     const diaryBatch = collectRecentDiaries(resolvedDailyNoteRoot, agentId, {
-      sinceMs: diarySinceMs,
+      sinceMs: diaryCursor.sinceMs,
+      sinceFile: diaryCursor.sinceFile,
       recentWindowDays: force ? 0 : 14
     });
 
@@ -987,29 +1037,43 @@ function createReflector({
       });
 
       const parsed = parseReflectJson(rawOutput);
-      const { applied, proposals } = applyReflectionOutput(store, agentId, parsed, { now, dryRun });
-      applied.lastDiaryMtimeMs = diaryBatch.lastConsumedMtimeMs;
-      applied.hasMoreDiaries = diaryBatch.hasMoreDiaries;
       const summary = String(parsed.summary || '').trim() || '已完成一次静默复盘';
-
+      let applied;
+      let proposals;
       let metabolismAutoApplied = 0;
-      if (!dryRun) {
-        store.recordReflection({
-          agentId,
-          triggerReason: reason,
-          model: upstream.model || 'custom',
-          inputMessages: msgBatch.messages.length,
-          inputDiaries: diaryBatch.diaries.length,
-          applied,
-          proposalsCreated: proposals.length,
-          summary,
-          status: 'ok',
-          lastReflectMsgId: msgBatch.maxId,
-          advanceCursor: true,
-          now
+
+      if (dryRun) {
+        ({ applied, proposals } = applyReflectionOutput(store, agentId, parsed, { now, dryRun: true }));
+        applied.lastDiaryMtimeMs = diaryBatch.lastConsumedMtimeMs;
+        applied.lastDiaryFile = diaryBatch.lastConsumedFile;
+        applied.hasMoreDiaries = diaryBatch.hasMoreDiaries;
+      } else {
+        const commitReflect = store.db.transaction(() => {
+          const out = applyReflectionOutput(store, agentId, parsed, { now, dryRun: false });
+          out.applied.lastDiaryMtimeMs = diaryBatch.lastConsumedMtimeMs;
+          out.applied.lastDiaryFile = diaryBatch.lastConsumedFile;
+          out.applied.hasMoreDiaries = diaryBatch.hasMoreDiaries;
+          store.recordReflection({
+            agentId,
+            triggerReason: reason,
+            model: upstream.model || 'custom',
+            inputMessages: msgBatch.messages.length,
+            inputDiaries: diaryBatch.diaries.length,
+            applied: out.applied,
+            proposalsCreated: out.proposals.length,
+            summary,
+            status: 'ok',
+            lastReflectMsgId: msgBatch.maxId,
+            advanceCursor: true,
+            now
+          });
+          const mtb = runMetabolism(store, agentId, { now, autoApplyLowRisk: true });
+          return { ...out, metabolismAutoApplied: mtb.autoApplied.length };
         });
-        const mtb = runMetabolism(store, agentId, { now, autoApplyLowRisk: true });
-        metabolismAutoApplied = mtb.autoApplied.length;
+        const committed = commitReflect();
+        applied = committed.applied;
+        proposals = committed.proposals;
+        metabolismAutoApplied = committed.metabolismAutoApplied;
         errorBackoffUntilByAgent.delete(agentId);
       }
 
@@ -1089,8 +1153,10 @@ function createReflector({
         limit: 12,
         probeCache: oneRingProbeCache
       });
+      const diaryProbeCursor = getDiaryCursor(store, agentId, meta);
       const diaryProbe = collectRecentDiaries(resolvedDailyNoteRoot, agentId, {
-        sinceMs: getDiarySinceMs(store, agentId, meta),
+        sinceMs: diaryProbeCursor.sinceMs,
+        sinceFile: diaryProbeCursor.sinceFile,
         maxFiles: 1,
         recentWindowDays: windowDays
       });

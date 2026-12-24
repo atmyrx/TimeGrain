@@ -43,7 +43,7 @@ function runMetabolism(store, agentId, { now = Date.now(), autoApplyLowRisk = tr
   const proposals = [];
 
   // 1. Overdue open threads -> defer (low-risk)
-  const openThreads = store.listThreads(agentId, { statuses: ['open'], now });
+  const openThreads = store.listThreads(agentId, { statuses: ['open'], now, includeExpired: true });
   for (const t of openThreads) {
     if (t.expires_at && t.expires_at <= now + HOUR_MS) {
       if (autoApplyLowRisk) {

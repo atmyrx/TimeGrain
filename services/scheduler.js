@@ -69,10 +69,17 @@ function createScheduler({
   function pickCandidate(agentMeta, now) {
     const agentId = agentMeta.agent_id;
     const day = dateKey(now);
+    const isUsed = (dedupKey) => typeof store.hasProactiveDedup === 'function' && store.hasProactiveDedup(dedupKey);
 
-    // 1. Echo: open thread whose follow_up_after has arrived (excludes curiosity / no_follow_up / resolved / dismissed)
+    // 1. Echo: open scheduled thread whose follow_up_after has arrived (excludes curiosity / shared_event / non-scheduled / already used)
     const threads = store.listThreads(agentId, { statuses: ['open'], now });
-    const dueEcho = threads.find((t) => t.kind !== 'curiosity' && t.follow_up_after !== null && t.follow_up_after <= now);
+    const dueEcho = threads.find((t) =>
+      t.kind !== 'curiosity' &&
+      t.kind !== 'shared_event' &&
+      t.follow_up_after !== null &&
+      t.follow_up_after <= now &&
+      !isUsed(`echo:${agentId}:${t.id}`)
+    );
     if (dueEcho) {
       return {
         kind: 'echo',
@@ -83,10 +90,10 @@ function createScheduler({
       };
     }
 
-    // 2. Share: real unshared completed original work/artifact (excludes idea / draft / collection)
+    // 2. Share: real unshared completed original work/artifact (excludes idea / draft / collection / already used)
     const unsharedWorks = store.listWorks(agentId, { shareableOnly: true });
-    if (unsharedWorks.length > 0) {
-      const work = unsharedWorks[0];
+    const work = unsharedWorks.find((w) => !isUsed(`share:${agentId}:${w.id}`));
+    if (work) {
       return {
         kind: 'share',
         refId: work.id,
@@ -99,22 +106,27 @@ function createScheduler({
     // 3. Spark: event hook or probability gate
     if (pendingSparks.has(agentId)) {
       const cue = pendingSparks.get(agentId);
-      return {
-        kind: 'spark',
-        refId: cue || null,
-        dedupKey: `spark:${agentId}:${day}:${cue || 'hook'}`,
-        summary: cue ? `灵光线索：${cue}` : '事件触发灵光',
-        prompt: `[SparkTrigger] 你刚冒出一个念头${cue ? `（关于：${cue}）` : ''}。翻翻日记或感兴趣的话题，真有想聊的就找主人说两句，没啥可说就安静跳过。`
-      };
+      const sparkKey = `spark:${agentId}:${day}:${cue || 'hook'}`;
+      if (!isUsed(sparkKey)) {
+        return {
+          kind: 'spark',
+          refId: cue || null,
+          dedupKey: sparkKey,
+          summary: cue ? `灵光线索：${cue}` : '事件触发灵光',
+          prompt: `[SparkTrigger] 你刚冒出一个念头${cue ? `（关于：${cue}）` : ''}。翻翻日记或感兴趣的话题，真有想聊的就找主人说两句，没啥可说就安静跳过。`
+        };
+      }
+      pendingSparks.delete(agentId);
     }
 
     const activeInterests = store.listInterests(agentId, { statuses: ['active'] });
-    if (activeInterests.length > 0 && rng() < cfg.sparkProbability) {
+    const randSparkKey = `spark:${agentId}:${day}:rand`;
+    if (activeInterests.length > 0 && !isUsed(randSparkKey) && rng() < cfg.sparkProbability) {
       const topic = activeInterests[0].topic;
       return {
         kind: 'spark',
         refId: activeInterests[0].id,
-        dedupKey: `spark:${agentId}:${day}:rand`,
+        dedupKey: randSparkKey,
         summary: `兴趣灵光：${topic}`,
         prompt: `[SparkTrigger] 闲下来突然想到自己最近在琢磨的「${topic}」。若真有新想法或发现，可以自然跟主人分享；没有灵感就什么都不做。`
       };
@@ -122,12 +134,13 @@ function createScheduler({
 
     // 4. Heartbeat: gentle check-in after long quiet interval (never guilt/penalty)
     const hoursThreshold = Math.max(2, Number(agentMeta.heartbeat_hours) || 18);
-    if (agentMeta.last_user_at > 0 && now - agentMeta.last_user_at >= hoursThreshold * HOUR_MS) {
+    const heartbeatKey = `heartbeat:${agentId}:${day}`;
+    if (!isUsed(heartbeatKey) && agentMeta.last_user_at > 0 && now - agentMeta.last_user_at >= hoursThreshold * HOUR_MS) {
       const hours = Math.round((now - agentMeta.last_user_at) / HOUR_MS);
       return {
         kind: 'heartbeat',
         refId: null,
-        dedupKey: `heartbeat:${agentId}:${day}`,
+        dedupKey: heartbeatKey,
         summary: `距上次交流已约 ${hours} 小时`,
         prompt: `[HeartbeatTrigger] 距上次交流已经过了约 ${hours} 小时。不是打卡任务，也不需要猜对方为什么没回；如果单纯想轻轻打个招呼或分享点日常，就说一句，没有就算了。`
       };
