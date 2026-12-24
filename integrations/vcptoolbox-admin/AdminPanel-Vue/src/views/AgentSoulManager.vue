@@ -2263,6 +2263,10 @@ async function triggerLeisureNow() {
       leisureSerendipityPreview.value ? true : undefined,
     );
     if (res.status === "error") throw new Error(res.error || "执行失败");
+    if (res.background || res.resultStatus === "running") {
+      flash(res.summary || "自由活动已在后台启动，稍后点刷新即可查看最新记录");
+      return;
+    }
     flash(`闲暇活动已完成：${res.summary || STATUS_LABELS[res.status] || res.status}`);
   }, "已触发闲暇时光");
 }
@@ -2301,6 +2305,10 @@ async function runReflectNow() {
       return;
     }
     if (res.status === "error") throw new Error(res.error || "反刍失败");
+    if (res.background || res.resultStatus === "running") {
+      flash(res.summary || "闲时反刍已在后台继续执行，稍后点刷新即可查看记录");
+      return;
+    }
     flash(`反刍完成：${res.summary || "已处理"}（待审建议 +${res.proposalsCreated || 0}）`);
   }, "已完成闲时反刍复盘");
 }

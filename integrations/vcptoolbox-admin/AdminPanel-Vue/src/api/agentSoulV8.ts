@@ -271,6 +271,8 @@ export interface ReflectorStatus {
 
 export interface ReflectRunResponse {
   status: string;
+  resultStatus?: string;
+  background?: boolean;
   reason?: string;
   summary?: string;
   model?: string;
@@ -364,6 +366,8 @@ export interface CandidateAgentItem {
 
 export interface LeisureRunResponse {
   status: string;
+  resultStatus?: string;
+  background?: boolean;
   agentId?: string;
   triggerKind?: string;
   mode?: string;

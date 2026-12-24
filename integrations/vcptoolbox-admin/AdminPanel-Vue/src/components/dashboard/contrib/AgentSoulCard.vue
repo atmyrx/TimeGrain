@@ -10,7 +10,7 @@ export const cardMeta: CardMeta = {
   defaultSize: { desktopCols: 6, tabletCols: 6, rows: 14 },
   minSize: { desktopCols: 3, tabletCols: 3, rows: 8 },
   maxSize: { desktopCols: 12, tabletCols: 6, rows: 24 },
-  author: "慈珩",
+  author: "慈珩 & 冬竹子",
   version: "2.0.0",
 };
 </script>

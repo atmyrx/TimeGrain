@@ -901,3 +901,61 @@ test('countGlobalLeisureToday counts only automatic floor/continuation wakeups a
     store.close();
   }
 });
+
+test('admin manual leisure route hands off to background before proxy timeout and still persists completion', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asv8-handoff-'));
+  const agentDir = path.join(tmpDir, 'Agent');
+  const envPath = path.join(tmpDir, 'config.env');
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(envPath, 'AGENTSOUL_ENABLED_AGENTS=慈珩\nAGENTSOUL_LEISURE_ENABLED=true\n', 'utf8');
+
+  let resolveDispatch;
+  const dispatchStarted = new Promise((resolve) => {
+    resolveDispatch = resolve;
+  });
+
+  const plugin = createAgentSoulPlugin({
+    dbPath: ':memory:',
+    leisureDispatcher: async () => {
+      resolveDispatch();
+      await new Promise((r) => setTimeout(r, 420));
+      return { status: 'success', result: '后台慢慢做完了' };
+    }
+  });
+  await plugin.initialize({ AGENTSOUL_ENABLED_AGENTS: '慈珩', AGENTSOUL_LEISURE_ENABLED: 'true' });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/admin_api', createAgentSoulV8Router({
+    pluginInstance: plugin,
+    agentDir,
+    configEnvPath: envPath,
+    manualInlineTimeoutMs: 220
+  }));
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/admin_api/agent-soul-v8/agent/${encodeURIComponent('慈珩')}/leisure/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dryRun: false, force: true })
+    });
+    const body = await res.json();
+    assert.equal(body.status, 'success');
+    assert.equal(body.resultStatus, 'running');
+    assert.equal(body.background, true);
+
+    await dispatchStarted;
+    await new Promise((r) => setTimeout(r, 520));
+    const logs = plugin.getStore().listLeisureLogs('慈珩', 5);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].trigger_kind, 'manual');
+  } finally {
+    server.close();
+    await plugin.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

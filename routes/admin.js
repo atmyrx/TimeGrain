@@ -219,6 +219,24 @@ function createAgentSoulV8Router(options = {}) {
   const oneRingDataDir = options.oneRingDataDir || path.join(projectRoot, 'Plugin', 'OneRing', 'data');
 
   let fallbackStore = null;
+  const manualInlineTimeoutMs = Math.max(200, Number(options.manualInlineTimeoutMs ?? 22000));
+
+  async function raceWithBackgroundHandoff(taskPromise, timeoutMs) {
+    const guarded = Promise.resolve(taskPromise);
+    guarded.catch(() => {});
+    let timer = null;
+    try {
+      return await Promise.race([
+        guarded.then((value) => ({ timedOut: false, value })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ timedOut: true, value: null }), timeoutMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   function loadDeps() {
     const coreAffect = require(path.join(pluginRoot, 'core', 'affect'));
@@ -615,7 +633,25 @@ function createAgentSoulV8Router(options = {}) {
     const { leisureMod } = loadDeps();
     const liveLeisure = plugin?.getLeisure?.();
     if (liveLeisure) {
-      const report = await liveLeisure.runAgentLeisure(agentId, { triggerKind: 'manual', dryRun, force, serendipity });
+      if (dryRun) {
+        const report = await liveLeisure.runAgentLeisure(agentId, { triggerKind: 'manual', dryRun: true, force, serendipity });
+        return res.json({ ...report, resultStatus: report.status, status: report.status === 'error' ? 'error' : 'success' });
+      }
+      const raced = await raceWithBackgroundHandoff(
+        liveLeisure.runAgentLeisure(agentId, { triggerKind: 'manual', dryRun: false, force, serendipity }),
+        manualInlineTimeoutMs
+      );
+      if (raced.timedOut) {
+        return res.json({
+          status: 'success',
+          resultStatus: 'running',
+          background: true,
+          agentId,
+          triggerKind: 'manual',
+          summary: '自由活动已在后台继续执行，稍后点击刷新即可查看最新记录与作品'
+        });
+      }
+      const report = raced.value;
       return res.json({ ...report, resultStatus: report.status, status: report.status === 'error' ? 'error' : 'success' });
     }
     const tempEngine = leisureMod.createLeisureEngine({
@@ -926,7 +962,24 @@ function createAgentSoulV8Router(options = {}) {
     const dryRun = Boolean(req.body?.dryRun);
     const liveReflector = plugin?.getReflector?.();
     const targetReflector = liveReflector || reflectorMod.createReflector({ store, config: { enabled: true } });
-    const report = await targetReflector.reflectAgent(agentId, { reason: 'admin', force: true, dryRun });
+    if (dryRun) {
+      const report = await targetReflector.reflectAgent(agentId, { reason: 'admin', force: true, dryRun: true });
+      return res.json({ status: report.status === 'error' ? 'error' : 'success', ...report });
+    }
+    const raced = await raceWithBackgroundHandoff(
+      targetReflector.reflectAgent(agentId, { reason: 'admin', force: true, dryRun: false }),
+      manualInlineTimeoutMs
+    );
+    if (raced.timedOut) {
+      return res.json({
+        status: 'success',
+        resultStatus: 'running',
+        background: true,
+        agentId,
+        summary: '闲时反刍已在后台继续执行，稍后点击刷新即可查看灵魂整理记录'
+      });
+    }
+    const report = raced.value;
     return res.json({ status: report.status === 'error' ? 'error' : 'success', ...report });
   }));
 

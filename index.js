@@ -164,6 +164,7 @@ function createAgentSoulPlugin(options = {}) {
         quietStart: cfg.AGENTSOUL_QUIET_START || '23:00',
         quietEnd: cfg.AGENTSOUL_QUIET_END || '08:30',
         maxDailyGlobal: toNum(cfg.AGENTSOUL_DAILY_GLOBAL_LIMIT, 3),
+        maxPerTick: Math.max(1, Math.round(toNum(cfg.AGENTSOUL_PROACTIVE_MAX_PER_TICK, 1))),
         agentCooldownHours: toNum(cfg.AGENTSOUL_AGENT_COOLDOWN_HOURS, 6),
         sparkProbability: toNum(cfg.AGENTSOUL_SPARK_PROBABILITY, 0.25),
         tickIntervalMs: toNum(cfg.AGENTSOUL_TICK_MINUTES, 30) * 60000,

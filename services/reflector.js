@@ -77,6 +77,26 @@ function readRootDefaultModel(projectRoot) {
   }
 }
 
+function readRootPort(projectRoot) {
+  if (!projectRoot) return '';
+  try {
+    const envPath = path.join(projectRoot, 'config.env');
+    if (!fs.existsSync(envPath)) return '';
+    for (const rawLine of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const idx = line.indexOf('=');
+      if (idx === -1) continue;
+      if (line.slice(0, idx).trim() === 'PORT') {
+        return line.slice(idx + 1).trim();
+      }
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 function resolveReflectUpstream(config = {}, projectRoot = '') {
   let vaultUpstream = null;
   if (projectRoot) {
@@ -90,16 +110,36 @@ function resolveReflectUpstream(config = {}, projectRoot = '') {
   const apiUrl = String(config.apiUrl || vaultUpstream?.apiUrl || process.env.API_URL || '').trim();
   const apiKey = String(config.apiKey || vaultUpstream?.apiKey || process.env.API_Key || '').trim();
   const model = String(config.model || readOneRingMemoModel(projectRoot) || readRootDefaultModel(projectRoot) || '').trim();
-  return { apiUrl, apiKey, model };
+  const localPort = String(readRootPort(projectRoot) || process.env.PORT || '6005').trim();
+  return { apiUrl, apiKey, model, localPort };
 }
 
-function isLocalBusUrl(apiUrl) {
+function isLocalBusUrl(apiUrl, localPort = '') {
   try {
     const u = new URL(apiUrl);
-    return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port === '6005';
+    if (u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') return false;
+    const busPort = String(localPort || process.env.PORT || '6005').trim();
+    return u.port === busPort || u.port === '6005';
   } catch {
     return false;
   }
+}
+
+function buildChatCompletionsEndpoint(apiUrl) {
+  const base = String(apiUrl || '').trim().replace(/\/+$/, '');
+  let full;
+  if (/\/chat\/completions$/i.test(base)) {
+    full = base;
+  } else if (/\/v1$/i.test(base)) {
+    full = `${base}/chat/completions`;
+  } else {
+    full = `${base}/v1/chat/completions`;
+  }
+  const endpoint = new URL(full);
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+    throw new Error('反刍器 API_URL 无效');
+  }
+  return endpoint;
 }
 
 function getSqliteFileSignature(dbPath) {
@@ -753,15 +793,12 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
   return { applied, proposals };
 }
 
-async function defaultHttpCaller({ apiUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs = 60000 }) {
+async function defaultHttpCaller({ apiUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs = 60000, localPort = '' }) {
   if (!apiUrl || !apiKey) throw new Error('反刍器未配置上游 API_URL / API_Key（禁止回落本机总线）');
-  if (isLocalBusUrl(apiUrl)) throw new Error('反刍器禁止调用本机 VCP 总线端口 6005，避免循环递归');
+  if (isLocalBusUrl(apiUrl, localPort)) throw new Error('反刍器禁止调用本机 VCP 总线端口，避免循环递归');
   if (!model) throw new Error('反刍器未配置模型（可填 AGENTSOUL_REFLECT_MODEL 或配置 OneRingConfig.json memo.model）');
 
-  const endpoint = new URL(`${apiUrl.replace(/\/+$/, '')}/v1/chat/completions`);
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
-    throw new Error('反刍器 API_URL 无效');
-  }
+  const endpoint = buildChatCompletionsEndpoint(apiUrl);
   const { default: fetch } = await import('node-fetch');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -776,7 +813,7 @@ async function defaultHttpCaller({ apiUrl, apiKey, model, systemPrompt, userProm
         model,
         stream: false,
         temperature: 0.2,
-        max_tokens: 1800,
+        max_tokens: 3200,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt }
@@ -826,6 +863,7 @@ function createReflector({
     apiKey: String(config.apiKey || '').trim(),
     idleMinutes: Math.max(1, Number(config.idleMinutes) || 15),
     cooldownMinutes: Math.max(1, Number(config.cooldownMinutes) || 30),
+    errorBackoffMinutes: Math.max(1, Number(config.errorBackoffMinutes) || 20),
     checkMinutes: Math.max(1, Number(config.checkMinutes) || 5),
     timeoutMs: Math.max(5000, Number(config.timeoutMs) || 60000),
     targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
@@ -834,6 +872,7 @@ function createReflector({
   const runningAgents = new Set();
   const oneRingProbeCache = new Map();
   const idleStreakByAgent = new Map();
+  const errorBackoffUntilByAgent = new Map();
   let tickCounter = 0;
   let upstreamCache = { key: '', value: null, expiresAt: 0 };
   let timer = null;
@@ -892,6 +931,10 @@ function createReflector({
     if (!force && meta.last_reflect_at > 0 && now - meta.last_reflect_at < cfg.cooldownMinutes * MINUTE_MS) {
       return { status: 'skipped', reason: 'cooldown' };
     }
+    const backoffUntil = errorBackoffUntilByAgent.get(agentId) || 0;
+    if (!force && backoffUntil > now) {
+      return { status: 'skipped', reason: 'error_backoff' };
+    }
 
     const msgBatch = collectOneRingMessages(resolvedOneRingDir, agentId, {
       sinceId: meta.last_reflect_msg_id || 0,
@@ -939,7 +982,8 @@ function createReflector({
         model: upstream.model,
         systemPrompt,
         userPrompt,
-        timeoutMs: cfg.timeoutMs
+        timeoutMs: cfg.timeoutMs,
+        localPort: upstream.localPort
       });
 
       const parsed = parseReflectJson(rawOutput);
@@ -966,6 +1010,7 @@ function createReflector({
         });
         const mtb = runMetabolism(store, agentId, { now, autoApplyLowRisk: true });
         metabolismAutoApplied = mtb.autoApplied.length;
+        errorBackoffUntilByAgent.delete(agentId);
       }
 
       return {
@@ -984,6 +1029,7 @@ function createReflector({
       };
     } catch (err) {
       if (!dryRun) {
+        errorBackoffUntilByAgent.set(agentId, now + cfg.errorBackoffMinutes * MINUTE_MS);
         store.recordReflection({
           agentId,
           triggerReason: reason,
@@ -1022,6 +1068,7 @@ function createReflector({
       if (typeof isExternalBusy === 'function' && isExternalBusy(agentId)) continue;
       if (meta.last_leisure_wake_at > 0 && now - meta.last_leisure_wake_at < LEISURE_SETTLE_MS) continue;
       if (meta.last_reflect_at > 0 && now - meta.last_reflect_at < cfg.cooldownMinutes * MINUTE_MS) continue;
+      if ((errorBackoffUntilByAgent.get(agentId) || 0) > now) continue;
 
       const lastKnownTouch = Math.max(
         meta.last_user_at || 0,
@@ -1101,5 +1148,7 @@ module.exports = {
   parseReflectJson,
   applyReflectionOutput,
   resolveReflectUpstream,
+  isLocalBusUrl,
+  buildChatCompletionsEndpoint,
   createReflector
 };

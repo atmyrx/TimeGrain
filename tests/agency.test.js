@@ -134,3 +134,53 @@ test('plugin dispatches proactive wakeups via VCP AgentAssistant with full agent
     await plugin.shutdown();
   }
 });
+
+test('scheduler maxPerTick limits wakes per tick and expireStaleProactive releases stale reserved slots', async () => {
+  const day = new Date(2026, 11, 24, 9, 0, 0).getTime();
+  const store = openSoulDb(':memory:', { clock: () => day });
+  const dispatched = [];
+  try {
+    // Seed a stale reserved entry from 2 hours ago -> must expire and stop blocking daily budget
+    const stale = store.reserveProactive({
+      agentId: '洛书',
+      kind: 'echo',
+      dedupKey: 'echo:洛书:stale',
+      summary: '重启前残留预占',
+      now: day - 2 * HOUR_MS
+    });
+    assert.equal(stale.reserved, true);
+    assert.equal(store.expireStaleProactive(day), 1);
+    assert.equal(store.countGlobalProactiveToday(day), 0);
+
+    // Prepare 3 eligible agents with due echo threads
+    for (const name of ['慈珩', '瑶序', '绘璃']) {
+      store.ensureMeta(name, day - 2 * HOUR_MS);
+      store.openThread({ agentId: name, title: `${name}的晨间回响`, followUpAfterHours: 1, now: day - 2 * HOUR_MS });
+    }
+
+    const scheduler = createScheduler({
+      store,
+      clock: () => day,
+      rng: () => 0.99,
+      dispatcher: async (item) => {
+        dispatched.push(item);
+        return true;
+      },
+      config: { enabled: true, maxDailyGlobal: 3, maxPerTick: 1, agentCooldownHours: 6, quietStart: '23:00', quietEnd: '08:30' }
+    });
+
+    // Tick 1 wakes only 1 agent even though daily cap is 3
+    const t1 = await scheduler.evaluateTick(day);
+    assert.equal(t1.status, 'ok');
+    assert.equal(dispatched.length, 1);
+    assert.equal(store.countGlobalProactiveToday(day), 1);
+
+    // Tick 2 wakes the 2nd agent
+    const t2 = await scheduler.evaluateTick(day + 30 * 60000);
+    assert.equal(t2.status, 'ok');
+    assert.equal(dispatched.length, 2);
+    assert.equal(store.countGlobalProactiveToday(day), 2);
+  } finally {
+    store.close();
+  }
+});

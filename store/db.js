@@ -1409,6 +1409,15 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     }
   }
 
+  function expireStaleProactive(now = nowMs(), maxAgeMs = 30 * 60 * 1000) {
+    const cutoff = now - Math.max(60000, Number(maxAgeMs) || 30 * 60 * 1000);
+    return db.prepare(`
+      UPDATE proactive_log
+      SET status = 'expired'
+      WHERE status = 'reserved' AND created_at <= ?
+    `).run(cutoff).changes;
+  }
+
   function countGlobalProactiveToday(now = nowMs()) {
     const start = dayStartMs(now);
     return db.prepare(`
@@ -1709,6 +1718,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     listWorks,
     reserveProactive,
     finishProactive,
+    expireStaleProactive,
     countGlobalProactiveToday,
     addMilestone,
     listMilestones,

@@ -51,6 +51,7 @@ function createScheduler({
     quietStart: config.quietStart || '23:00',
     quietEnd: config.quietEnd || '08:30',
     maxDailyGlobal: Math.max(0, Number(config.maxDailyGlobal ?? 3)),
+    maxPerTick: Math.max(1, Number(config.maxPerTick ?? config.maxDailyGlobal ?? 3)),
     agentCooldownHours: Math.max(1, Number(config.agentCooldownHours ?? 6)),
     sparkProbability: Math.max(0, Math.min(1, Number(config.sparkProbability ?? 0.25))),
     tickIntervalMs: Math.max(60000, Number(config.tickIntervalMs ?? 30 * 60000)),
@@ -140,11 +141,16 @@ function createScheduler({
       return { status: 'quiet_hours', actions: [] };
     }
 
+    if (!dryRun && typeof store.expireStaleProactive === 'function') {
+      store.expireStaleProactive(now);
+    }
+
     const usedToday = store.countGlobalProactiveToday(now);
     let remaining = cfg.maxDailyGlobal - usedToday;
     if (remaining <= 0) {
       return { status: 'global_budget_exhausted', usedToday, actions: [] };
     }
+    let tickRemaining = Math.min(remaining, cfg.maxPerTick);
 
     const cooldownMs = cfg.agentCooldownHours * HOUR_MS;
     const allAgents = store.listAgents().filter((m) =>
@@ -153,7 +159,7 @@ function createScheduler({
 
     const actions = [];
     for (const meta of allAgents) {
-      if (remaining <= 0) break;
+      if (remaining <= 0 || tickRemaining <= 0) break;
       if (meta.last_proactive_at > 0 && now - meta.last_proactive_at < cooldownMs) {
         continue;
       }
@@ -164,6 +170,7 @@ function createScheduler({
       if (dryRun) {
         actions.push({ agentId: meta.agent_id, ...candidate, status: 'dry_run' });
         remaining--;
+        tickRemaining--;
         continue;
       }
 
@@ -181,6 +188,7 @@ function createScheduler({
         if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
         actions.push({ agentId: meta.agent_id, ...candidate, status: 'simulated' });
         remaining--;
+        tickRemaining--;
         continue;
       }
 
@@ -203,12 +211,16 @@ function createScheduler({
         }
         if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
         actions.push({ agentId: meta.agent_id, ...candidate, status: finalStatus });
-        if (delivered) remaining--;
+        if (delivered) {
+          remaining--;
+          tickRemaining--;
+        }
       } catch {
         // Mark unknown so we never blindly spam-retry the same trigger.
         store.finishProactive(res.entry.id, 'unknown', now);
         actions.push({ agentId: meta.agent_id, ...candidate, status: 'unknown' });
         remaining--;
+        tickRemaining--;
       }
     }
 

@@ -72,29 +72,88 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
 
 ### 3.2 注册前端路由入口
 
-1. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/components.ts` 中注册异步组件：
+1. 在 `VCPToolBox/AdminPanel-Vue/src/api/index.ts` 中导出 API 模块：
+
+   ```ts
+   export { agentSoulV8Api } from "./agentSoulV8";
+   export type * from "./agentSoulV8";
+   ```
+
+2. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/components.ts` 中注册异步组件：
 
    ```ts
    "agent-soul-manager": () => import("@/views/AgentSoulManager.vue"),
    ```
 
-2. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 的 `agentContent` 分组中添加侧栏菜单项（仅在启用 `AgentSoul` 插件时显示）：
+3. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 中扩展按插件显示侧栏入口的能力并注册路由（仅在启用 `AgentSoul` 插件时显示）：
+
+   - 在 `AppRouteId` 联合类型中加入 `"agent-soul-manager"`。
+   - 在 `AppRouteMeta` 接口中加入可选字段 `requiresPlugin?: string;`。
+   - 在 `APP_ROUTE_MANIFEST` 的 `agentContent` 分组中加入：
+
+     ```ts
+     {
+       id: "agent-soul-manager",
+       routeName: "AgentSoulManager",
+       path: "/agent-soul-manager",
+       title: "AgentSoul 管理",
+       icon: "auto_stories",
+       requiresAuth: true,
+       requiresPlugin: "AgentSoul",
+       navGroup: "agentContent",
+       showInSidebar: true,
+     },
+     ```
+
+   - 扩展 `buildSidebarNavItems` 支持按启用插件过滤：
+
+     ```ts
+     export function buildSidebarNavItems(options?: {
+       enabledPluginNames?: ReadonlySet<string>;
+       pluginsLoaded?: boolean;
+     }): AppNavItem[] {
+       // ... 遍历 APP_ROUTE_MANIFEST 时：
+       if (route.requiresPlugin) {
+         if (!options?.pluginsLoaded || !options?.enabledPluginNames?.has(route.requiresPlugin)) {
+           continue;
+         }
+       }
+       // ...
+     }
+     ```
+
+4. 在 `VCPToolBox/AdminPanel-Vue/src/stores/app.ts` 中将 `navItems` 改为响应式计算属性：
 
    ```ts
-   {
-     id: "agent-soul-manager",
-     routeName: "AgentSoulManager",
-     path: "/agent-soul-manager",
-     title: "AgentSoul 管理",
-     icon: "auto_stories",
-     requiresAuth: true,
-     requiresPlugin: "AgentSoul",
-     navGroup: "agentContent",
-     showInSidebar: true,
-   },
+   const enabledPluginNames = computed(
+     () =>
+       new Set(
+         plugins.value
+           .filter((plugin) => plugin.enabled === true)
+           .map((plugin) => getPluginName(plugin))
+       )
+   );
+   const navItems = computed<NavItem[]>(() =>
+     buildSidebarNavItems({
+       enabledPluginNames: enabledPluginNames.value,
+       pluginsLoaded: pluginsLoaded.value,
+     })
+   );
    ```
 
-3. （可选）若启用仪表盘概览卡片 `AgentSoulCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `agentSoulV8Api.getOverview` 供卡片只读调用。
+5. 在 `VCPToolBox/AdminPanel-Vue/src/components/layout/Sidebar.vue` 中补充挂载时拉取插件列表（仅需以下 4 行，无需引入任何其他第三方 `pluginPanels` 改动）：
+
+   ```ts
+   onMounted(() => {
+     void appStore.ensurePluginsLoaded().catch(() => {
+       // 插件列表不可用时不影响原生导航显示
+     });
+   });
+   ```
+
+   > 若你是在维护本地多插件分叉（如已修改过 `Sidebar.vue` / `PluginConfig.vue` 接入自定义 `pluginPanels`），向官方 `VCPToolBox` 提交 AgentSoul PR 时**请勿整文件覆盖**这两个文件，仅保留上述 `ensurePluginsLoaded()` 改动即可。
+
+6. （可选）若启用仪表盘概览卡片 `AgentSoulCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `agentSoulV8: { getOverview: agentSoulV8Api.getOverview }` 与 `SoulV8Overview` / `SoulV8AgentSummary` 类型供卡片只读调用。
 
 ### 3.3 重新构建前端
 

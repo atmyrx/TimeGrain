@@ -403,3 +403,83 @@ test('reflector merges synonymous facts, revokes outdated facts, protects guarde
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('reflector applies error backoff, normalizes /v1 endpoints, and guards dynamic local bus port', async () => {
+  const { isLocalBusUrl, buildChatCompletionsEndpoint } = require('../services/reflector');
+
+  // Endpoint normalization avoids /v1/v1 double prefix
+  assert.equal(buildChatCompletionsEndpoint('https://api.example.com').href, 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildChatCompletionsEndpoint('https://api.example.com/v1/').href, 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildChatCompletionsEndpoint('https://api.example.com/v1/chat/completions').href, 'https://api.example.com/v1/chat/completions');
+
+  // Dynamic PORT local-bus guard
+  assert.equal(isLocalBusUrl('http://127.0.0.1:5890/v1', '5890'), true);
+  assert.equal(isLocalBusUrl('http://localhost:6005', '5890'), true);
+  assert.equal(isLocalBusUrl('https://api.example.com', '5890'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asv8-reflect-backoff-'));
+  const oneRingDir = path.join(tmpDir, 'onering');
+  let now = Date.parse('2026-12-24T10:00:00+08:00');
+  createMockOneRingDb(path.join(oneRingDir, '慈珩.db'), [
+    {
+      agentName: '慈珩',
+      role: 'user',
+      senderName: '冬竹子',
+      frontendSource: 'Vchat',
+      content: '聊了一段需要反刍的内容',
+      timestamp: '2026-12-24 09:30:00'
+    }
+  ]);
+
+  const store = openSoulDb(':memory:', { clock: () => now });
+  let shouldFail = true;
+  let calls = 0;
+  try {
+    const reflector = createReflector({
+      store,
+      clock: () => now,
+      projectRoot: tmpDir,
+      oneRingDir,
+      dailyNoteRoot: path.join(tmpDir, 'dn'),
+      agentDir: path.join(tmpDir, 'ag'),
+      config: {
+        enabled: true,
+        model: 'mock',
+        idleMinutes: 15,
+        cooldownMinutes: 30,
+        errorBackoffMinutes: 20,
+        targetAgents: ['慈珩']
+      },
+      llmCaller: async () => {
+        calls += 1;
+        if (shouldFail) throw new Error('truncated json');
+        return '{"summary":"recovered"}';
+      }
+    });
+
+    // First tick fails -> enters 20 min error backoff
+    const t1 = await reflector.tick();
+    assert.equal(t1.length, 1);
+    assert.equal(t1[0].status, 'error');
+    assert.equal(calls, 1);
+
+    // 5 minutes later -> tick skips and non-forced call returns error_backoff
+    now += 5 * 60 * 1000;
+    assert.equal((await reflector.tick()).length, 0);
+    assert.equal((await reflector.reflectAgent('慈珩', { force: false })).reason, 'error_backoff');
+    assert.equal(calls, 1);
+
+    // Forced call bypasses backoff and clears it on success
+    shouldFail = false;
+    const forcedOk = await reflector.reflectAgent('慈珩', { force: true });
+    assert.equal(forcedOk.status, 'ok');
+    assert.equal(calls, 2);
+
+    // Normal cooldown applies after success (not error_backoff)
+    now += 5 * 60 * 1000;
+    assert.equal((await reflector.reflectAgent('慈珩', { force: false })).reason, 'cooldown');
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
