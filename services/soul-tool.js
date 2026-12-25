@@ -885,6 +885,23 @@ function createSoulToolHandler({
 
     const rawCmd = String(rawArgs.command || 'inspect').trim();
     const cmd = rawCmd.toLowerCase();
+    const rawAction = String(rawArgs.action || '').trim().toLowerCase();
+
+    const existingMeta = store.getMeta(agentId);
+    const isPaused = existingMeta?.paused === 1;
+    if (isPaused) {
+      const readOrManageAllowed =
+        cmd === 'inspect' ||
+        cmd === 'family' ||
+        cmd === 'manage' ||
+        cmd === 'read' ||
+        (cmd === 'remember' && rawAction === 'list') ||
+        (cmd === 'affect' && rawAction === 'list') ||
+        (cmd === 'leisure' && (!rawAction || rawAction === 'status'));
+      if (!readOrManageAllowed) {
+        return fail(`成员「${agentId}」当前处于暂停状态，已停止状态写入与后台活动；请先恢复后再操作。`, { statusReason: 'paused' });
+      }
+    }
 
     try {
       // Legacy v6.2 aliases for smooth transition
@@ -908,6 +925,12 @@ function createSoulToolHandler({
           return handleShare(agentId, rawArgs, now);
         case 'reflect': {
           if (!reflector) return fail('反刍器尚未启用');
+          if (typeof reflector.isEnabled === 'function' && !reflector.isEnabled()) {
+            return fail('后台反刍已关闭，禁止通过工具入口触发反刍；如需单次手动复盘请由管理员在管理面板操作。', { statusReason: 'reflect_disabled' });
+          }
+          if (typeof reflector.isAgentAllowed === 'function' && !reflector.isAgentAllowed(agentId)) {
+            return fail(`成员「${agentId}」未启用反刍。`, { statusReason: 'agent_not_enabled' });
+          }
           const report = await reflector.reflectAgent(agentId, {
             reason: 'tool',
             force: true,

@@ -1,12 +1,11 @@
 'use strict';
 
 const { HOUR_MS } = require('../core/affect');
-const { assessExperienceAdmission } = require('../core/experience-policy');
+const { assessExperienceAdmission, hasOppositeExperiencePolarity } = require('../core/experience-policy');
 const { scoreTextRelevance } = require('./memory-bridge');
 
 const STALE_INTEREST_MS = 30 * 24 * HOUR_MS;
 const PREFERENCE_PREFIX_RE = /^(?:平时|日常|非常|特别|比较|挺|很|最|喜欢吃|喜欢看|喜欢玩|喜欢听|喜欢喝|喜欢读|喜欢|爱吃|爱看|爱玩|爱听|爱喝|爱读|爱)/g;
-const NEGATION_RE = /(?:不要|别|不许|严禁|禁止|避免|减少|少)/;
 
 function stripPreferenceFiller(s) {
   let out = String(s || '').trim();
@@ -19,7 +18,7 @@ function stripPreferenceFiller(s) {
 }
 
 function hasNegationContrast(a, b) {
-  return NEGATION_RE.test(String(a || '')) !== NEGATION_RE.test(String(b || ''));
+  return hasOppositeExperiencePolarity(a, b);
 }
 
 function normalizeText(s) {

@@ -11,7 +11,8 @@ const {
   assessExperienceAdmission,
   extractSourceTokens,
   attachSourceToken,
-  isSameEventEvidence
+  isSameEventEvidence,
+  hasOppositeExperiencePolarity
 } = require('../core/experience-policy');
 
 const APP_ID = 0x54473130; // 'TG10'
@@ -1079,6 +1080,10 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     return String(s || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
   }
 
+  function normFactKey(s) {
+    return String(s || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  }
+
   const setFact = db.transaction(({
     id: targetId = null,
     agentId,
@@ -1268,20 +1273,50 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     return selected;
   }
 
-  function listInactiveFacts(agentId, { limit = 500 } = {}) {
-    if (limit !== undefined && Number(limit) <= 0) {
-      return db.prepare(`
-        SELECT * FROM user_facts
-        WHERE agent_id = ? AND status IN ('revoked', 'superseded') AND category != 'boundary'
-        ORDER BY updated_at DESC
-      `).all(agentId);
-    }
-    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || 500)));
-    return db.prepare(`
+  function listInactiveFacts(agentId, { limit = 500, excludeActive = true, scene = null, now = nowMs() } = {}) {
+    const rows = db.prepare(`
       SELECT * FROM user_facts
       WHERE agent_id = ? AND status IN ('revoked', 'superseded') AND category != 'boundary'
-      ORDER BY updated_at DESC LIMIT ?
-    `).all(agentId, safeLimit);
+      ORDER BY updated_at DESC
+    `).all(agentId);
+
+    let filtered = rows;
+    if (excludeActive !== false && rows.length > 0) {
+      const activeRows = db.prepare(`
+        SELECT key, value, scope FROM user_facts
+        WHERE agent_id = ? AND status = 'active' AND category != 'boundary'
+          AND (valid_until IS NULL OR valid_until > ?)
+      `).all(agentId, now);
+      if (activeRows.length > 0) {
+        const activePairs = new Set();
+        const activeByScope = new Set();
+        for (const ar of activeRows) {
+          const nk = normFactKey(ar.key);
+          const nv = normFactValue(ar.value);
+          if (!nk || !nv) continue;
+          const sig = `${nk}::${nv}`;
+          activeByScope.add(`${ar.scope}::${sig}`);
+          if (ar.scope === 'global' || !scene || ar.scope === scene) {
+            activePairs.add(sig);
+          }
+        }
+        filtered = rows.filter((row) => {
+          const nk = normFactKey(row.key);
+          const nv = normFactValue(row.value);
+          if (!nk || !nv) return true;
+          const sig = `${nk}::${nv}`;
+          if (activePairs.has(sig)) return false;
+          if (activeByScope.has(`${row.scope}::${sig}`)) return false;
+          return true;
+        });
+      }
+    }
+
+    if (limit !== undefined && Number(limit) <= 0) {
+      return filtered;
+    }
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || 500)));
+    return filtered.slice(0, safeLimit);
   }
 
   // --- Threads & Shared Events ---
@@ -1529,6 +1564,8 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     const cleanCue = String(triggerCue || '').trim().slice(0, 200);
     const existing = db.prepare("SELECT * FROM experiences WHERE agent_id = ? AND status IN ('active', 'trial') ORDER BY updated_at DESC").all(agentId);
     const matched = existing.find((row) => {
+      if (hasOppositeExperiencePolarity(row.behavior_guidance, cleanGuidance)) return false;
+      if (row.trigger_cue && cleanCue && hasOppositeExperiencePolarity(row.trigger_cue, cleanCue)) return false;
       if (guidanceSimilarity(row.behavior_guidance, cleanGuidance) < 0.75) return false;
       const sceneOk = row.scene === scene || row.scene === 'global' || scene === 'global';
       if (!sceneOk) return false;

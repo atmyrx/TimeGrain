@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HOUR_MS, projectAffects } = require('../core/affect');
 const { isInQuietHours, finiteNum } = require('./scheduler');
+const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('../core/agent-scope');
 const {
   loadHostToolCallRecordStore,
   queryHostToolCallRecords,
@@ -172,8 +173,13 @@ function createLeisureEngine({
     quietEnd: String(config.quietEnd || '08:30'),
     tickMinutes: Math.round(finiteNum(config.tickMinutes, 30, { min: 1, max: 240 })),
     shareEnabled: Boolean(config.shareEnabled),
-    targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
+    enabledMode: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).mode,
+    targetAgents: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).agents
   };
+
+  function isTargetAllowed(agentId) {
+    return isAgentAllowedBySpec(agentId, { mode: cfg.enabledMode, agents: cfg.targetAgents });
+  }
 
   let timer = null;
   let soonTimer = null;
@@ -236,12 +242,13 @@ function createLeisureEngine({
   }
 
   function hasAnyEnabledAgent() {
+    if (cfg.enabledMode === 'none') return false;
     if (cfg.enabled) return true;
     const agents = store.listAgents();
     return agents.some((m) =>
       m.paused === 0 &&
       m.leisure_enabled === 1 &&
-      (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id))
+      isTargetAllowed(m.agent_id)
     );
   }
 
@@ -274,7 +281,7 @@ function createLeisureEngine({
       hoursSinceWake
     };
 
-    if (!force && cfg.targetAgents.length > 0 && !cfg.targetAgents.includes(agentId)) {
+    if (!force && !isTargetAllowed(agentId)) {
       return { ...base, eligible: false, reason: 'agent_not_enabled' };
     }
     if (meta.paused === 1 && !force) {
@@ -757,7 +764,7 @@ function createLeisureEngine({
       }
 
       const candidates = store.listAgents()
-        .filter((m) => m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id)))
+        .filter((m) => m.paused === 0 && isTargetAllowed(m.agent_id))
         .map((m) => ({
           meta: m,
           check: checkEligibility(m.agent_id, now, { triggerKind: 'floor', initBaseline: !dryRun }),
@@ -892,7 +899,14 @@ function createLeisureEngine({
     if (patch.quietEnd !== undefined) cfg.quietEnd = String(patch.quietEnd || '08:30');
     if (patch.tickMinutes !== undefined) cfg.tickMinutes = Math.round(finiteNum(patch.tickMinutes, 30, { min: 1, max: 240 }));
     if (patch.shareEnabled !== undefined) cfg.shareEnabled = Boolean(patch.shareEnabled);
-    if (Array.isArray(patch.targetAgents)) cfg.targetAgents = patch.targetAgents;
+    if (patch.targetAgents !== undefined || patch.enabledMode !== undefined) {
+      const spec = parseEnabledAgentsSpec(
+        patch.targetAgents !== undefined ? patch.targetAgents : cfg.targetAgents,
+        patch.enabledMode !== undefined ? patch.enabledMode : cfg.enabledMode
+      );
+      cfg.enabledMode = spec.mode;
+      cfg.targetAgents = spec.agents;
+    }
 
     stop();
     if (hasAnyEnabledAgent()) start();

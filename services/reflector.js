@@ -7,6 +7,7 @@ const { runMetabolism } = require('./metabolism');
 const { assessExperienceAdmission, policyBigramSimilarity } = require('../core/experience-policy');
 const { createMemoryBridge } = require('./memory-bridge');
 const { isSafeAgentName } = require('../store/work-drawer');
+const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('../core/agent-scope');
 
 const VCP_TOOL_USE_FORBIDDEN = '[[VCPToolUse=Forbidden]]';
 const TOOL_BLOCK_RE = /<<<\[TOOL_REQUEST\]>>>[\s\S]*?<<<\[END_TOOL_REQUEST\]>>>/g;
@@ -1179,8 +1180,13 @@ function createReflector({
     errorBackoffMinutes: Math.max(1, Number(config.errorBackoffMinutes) || 20),
     checkMinutes: Math.max(1, Number(config.checkMinutes) || 5),
     timeoutMs: Math.max(5000, Number(config.timeoutMs) || 120000),
-    targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
+    enabledMode: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).mode,
+    targetAgents: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).agents
   };
+
+  function isTargetAllowed(agentId) {
+    return isAgentAllowedBySpec(agentId, { mode: cfg.enabledMode, agents: cfg.targetAgents });
+  }
 
   const runningAgents = new Set();
   const oneRingProbeCache = new Map();
@@ -1240,6 +1246,9 @@ function createReflector({
     if (runningAgents.has(agentId)) return { status: 'skipped', reason: 'already_running' };
 
     const now = clock();
+    if (!force && !isTargetAllowed(agentId)) {
+      return { status: 'skipped', reason: 'agent_not_enabled' };
+    }
     const meta = store.ensureMeta(agentId, now);
     if (meta.paused === 1 && !force) {
       return { status: 'skipped', reason: 'paused' };
@@ -1513,7 +1522,11 @@ function createReflector({
     tickCounter += 1;
     const windowDays = tickCounter % 12 === 0 ? 30 : 14;
     const now = clock();
-    const candidates = cfg.targetAgents.length > 0 ? cfg.targetAgents : store.listAllKnownAgents([]);
+    const candidates = cfg.enabledMode === 'none'
+      ? []
+      : cfg.enabledMode === 'list'
+        ? cfg.targetAgents
+        : store.listAllKnownAgents([]);
     const results = [];
 
     for (const agentId of candidates) {
@@ -1577,8 +1590,24 @@ function createReflector({
     return results;
   }
 
+  function updateConfig(patch = {}) {
+    if (patch.enabled !== undefined) cfg.enabled = Boolean(patch.enabled);
+    if (patch.model !== undefined) cfg.model = String(patch.model || '').trim();
+    if (patch.targetAgents !== undefined || patch.enabledMode !== undefined) {
+      const spec = parseEnabledAgentsSpec(
+        patch.targetAgents !== undefined ? patch.targetAgents : cfg.targetAgents,
+        patch.enabledMode !== undefined ? patch.enabledMode : cfg.enabledMode
+      );
+      cfg.enabledMode = spec.mode;
+      cfg.targetAgents = spec.agents;
+    }
+    stop();
+    if (cfg.enabled && cfg.enabledMode !== 'none') start();
+    return { ...cfg };
+  }
+
   function start() {
-    if (!cfg.enabled || timer) return;
+    if (!cfg.enabled || cfg.enabledMode === 'none' || timer) return;
     timer = setInterval(() => {
       tick().catch(() => {});
     }, cfg.checkMinutes * MINUTE_MS);
@@ -1595,6 +1624,9 @@ function createReflector({
   return {
     config: cfg,
     getStatus,
+    isEnabled: () => Boolean(cfg.enabled),
+    isAgentAllowed: (agentId) => isTargetAllowed(agentId),
+    updateConfig,
     notifyActivity,
     reflectAgent,
     tick,

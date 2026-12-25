@@ -655,16 +655,26 @@ function saveHiddenCandidates(list: string[]) {
   }
 }
 
-const enabledWhitelistList = computed(() =>
-  String(globalConfig.TIMEGRAIN_ENABLED_AGENTS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean),
+const NONE_WHITELIST_RE = /^(?:none|__none__|disabled|off|\[\]|无|停用)$/i;
+const ALL_WHITELIST_RE = /^(?:\*|all|全部)$/i;
+
+const isExplicitNoneWhitelist = computed(() =>
+  NONE_WHITELIST_RE.test(String(globalConfig.TIMEGRAIN_ENABLED_AGENTS || "").trim()),
 );
+
+const enabledWhitelistList = computed(() => {
+  const raw = String(globalConfig.TIMEGRAIN_ENABLED_AGENTS || "").trim();
+  if (!raw || NONE_WHITELIST_RE.test(raw) || ALL_WHITELIST_RE.test(raw)) return [];
+  return raw
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !NONE_WHITELIST_RE.test(s) && !ALL_WHITELIST_RE.test(s));
+});
 
 const visibleOverviewAgents = computed(() => {
   const all = overview.value?.agents ?? [];
   if (!configLoaded.value) return all;
+  if (isExplicitNoneWhitelist.value) return [];
   if (enabledWhitelistList.value.length > 0) {
     const set = new Set(enabledWhitelistList.value);
     return all.filter((m) => set.has(m.name));
@@ -2244,7 +2254,7 @@ async function offboardMember(c: CandidateAgentItem) {
       const list = enabledWhitelistList.value;
       if (list.includes(c.name)) {
         const nextList = list.filter((x) => x !== c.name);
-        const res = await timeGrainApi.saveConfig({ TIMEGRAIN_ENABLED_AGENTS: nextList.join(",") });
+        const res = await timeGrainApi.saveConfig({ TIMEGRAIN_ENABLED_AGENTS: nextList.length > 0 ? nextList.join(",") : "none" });
         Object.assign(globalConfig, res.config);
       } else {
         throw new Error("请先重启 VCPToolBox 后再移除槽位");
@@ -2947,8 +2957,8 @@ onUnmounted(() => {
         </div>
         <div class="cfg-grid">
           <label class="cfg-field">
-            <span>启用成员名单（留空表示全部）</span>
-            <input v-model="globalConfig.TIMEGRAIN_ENABLED_AGENTS" class="input-field" placeholder="留空表示所有已接入槽位的成员，或填逗号分隔成员名" />
+            <span>启用成员名单（留空表示全部槽位；填 none 全部停用）</span>
+            <input v-model="globalConfig.TIMEGRAIN_ENABLED_AGENTS" class="input-field" placeholder="留空表示全部已接入槽位成员；填 none 全部停用；或逗号分隔成员名" />
           </label>
           <label class="cfg-field">
             <span>注入字数预算</span>

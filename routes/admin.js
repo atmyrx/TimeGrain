@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
+const { parseEnabledAgentsSpec, serializeEnabledAgentsSpec } = require('../core/agent-scope');
 
 const AGENTSOUL_SLOT_RE = /(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*[^\}\r\n]+)?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*[^\]\r\n]+\]\])/;
 const SYSTEM_HELPER_AGENT_RE = /^(?:Dream.+|MemoMaster)$/i;
@@ -162,8 +163,11 @@ function discoverLocalAgents(agentDir = path.resolve(__dirname, '..', '..', '..'
     .sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-function listCandidateAgents(agentDir, enabledList, dbAgentsSet, extraDirs = {}) {
-  const enabledSet = new Set(enabledList);
+function listCandidateAgents(agentDir, enabledSpec, dbAgentsSet, extraDirs = {}) {
+  const spec = enabledSpec && typeof enabledSpec === 'object' && !Array.isArray(enabledSpec)
+    ? enabledSpec
+    : parseEnabledAgentsSpec(enabledSpec);
+  const enabledSet = new Set(spec.agents || []);
   const dailyNoteRoot = extraDirs.dailyNoteRoot || '';
   const oneRingDataDir = extraDirs.oneRingDataDir || '';
   return scanAgentSlots(agentDir)
@@ -176,7 +180,7 @@ function listCandidateAgents(agentDir, enabledList, dbAgentsSet, extraDirs = {})
       return {
         name,
         hasSlot,
-        isEnabled: enabledSet.size === 0 ? hasSlot : enabledSet.has(name),
+        isEnabled: spec.mode === 'none' ? false : spec.mode === 'list' ? enabledSet.has(name) : hasSlot,
         inDb,
         isPresetSample,
         hasActivityFootprint
@@ -324,15 +328,17 @@ function createTimeGrainRouter(options = {}) {
     const { finiteNum } = schedulerMod;
     const now = Date.now();
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
+    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
     const scannedSlots = scanAgentSlots(agentDir);
     const slottedAgents = scannedSlots
       .filter((e) => e.hasSlot)
       .map((e) => e.name)
       .sort((a, b) => a.localeCompare(b, 'zh-CN'));
     let names;
-    if (enabledList.length > 0) {
-      names = enabledList;
+    if (enabledSpec.mode === 'none') {
+      names = [];
+    } else if (enabledSpec.mode === 'list') {
+      names = enabledSpec.agents;
     } else if (scannedSlots.length > 0) {
       names = slottedAgents;
     } else {
@@ -391,7 +397,8 @@ function createTimeGrainRouter(options = {}) {
             wakeCooldownHours: finiteNum(pickEnv(env, 'LEISURE_COOLDOWN_HOURS'), 24, { min: 1, max: 168 }),
             maxDailyGlobal: Math.round(finiteNum(pickEnv(env, 'LEISURE_DAILY_GLOBAL_LIMIT'), 2, { min: 0, max: 20 })),
             busyChatMinutes: Math.round(finiteNum(pickEnv(env, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
-            targetAgents: parseList(pickEnv(env, 'ENABLED_AGENTS'))
+            enabledMode: enabledSpec.mode,
+            targetAgents: enabledSpec.agents
           }
         }).getStatus(null, now);
     const proactiveStatus = scheduler?.getStatus ? scheduler.getStatus(null, now) : {
@@ -597,11 +604,11 @@ function createTimeGrainRouter(options = {}) {
     const resolvedScene = scene || coreContext.detectScene(cleanup.searchQuery || queryText);
     const budget = getConfiguredBudget();
     const facts = paused ? [] : store.getActiveFactsForScene(agentId, resolvedScene, now);
-    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId);
+    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId, { scene: resolvedScene, now });
     const closedThreads = paused ? [] : store.listThreads(agentId, { statuses: ['resolved', 'no_follow_up'], now });
     const ragContext = paused ? null : cogMod.extractRecalledDiaryContext(systemText);
     const bridge = memMod.createMemoryBridge(null);
-    const staleConflicts = paused || !systemText ? [] : bridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads);
+    const staleConflicts = paused || !systemText ? [] : bridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads, { activeFacts: facts });
     const rendered = coreContext.renderSoulContext({
       scene: resolvedScene,
       pills: paused ? [] : store.listPendingPills(agentId),
@@ -653,10 +660,10 @@ function createTimeGrainRouter(options = {}) {
   subRouter.get('/candidates', safeHandler(async (_req, res) => {
     const { store } = resolveRuntime();
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
+    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
     const dbAgentsSet = new Set(store.listAgents().map((a) => a.agent_id));
-    const candidates = listCandidateAgents(agentDir, enabledList, dbAgentsSet, { dailyNoteRoot, oneRingDataDir });
-    return res.json({ status: 'success', enabledAgents: enabledList, candidates });
+    const candidates = listCandidateAgents(agentDir, enabledSpec, dbAgentsSet, { dailyNoteRoot, oneRingDataDir });
+    return res.json({ status: 'success', enabledMode: enabledSpec.mode, enabledAgents: enabledSpec.agents, candidates });
   }));
 
   subRouter.post('/onboard', safeHandler(async (req, res) => {
@@ -688,24 +695,32 @@ function createTimeGrainRouter(options = {}) {
     }
 
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
+    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
     let enabledUpdated = false;
-    if (enabledList.length > 0 && !enabledList.includes(rawName)) {
-      enabledList.push(rawName);
-      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: enabledList.join(',') });
+    let nextSpec = enabledSpec;
+    if (enabledSpec.mode === 'none') {
+      nextSpec = { mode: 'list', agents: [rawName] };
+      const serialized = serializeEnabledAgentsSpec(nextSpec);
+      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: serialized });
       enabledUpdated = true;
-      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: enabledList.join(',') });
-    } else if (enabledList.length === 0) {
-      enabledUpdated = false;
+      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: serialized });
+    } else if (enabledSpec.mode === 'list' && !enabledSpec.agents.includes(rawName)) {
+      nextSpec = { mode: 'list', agents: [...enabledSpec.agents, rawName] };
+      const serialized = serializeEnabledAgentsSpec(nextSpec);
+      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: serialized });
+      enabledUpdated = true;
+      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: serialized });
     }
 
     store.ensureMeta(rawName);
+    store.setPaused(rawName, false);
     return res.json({
       status: 'success',
       agentName: rawName,
       slotInserted,
       enabledUpdated,
-      enabledAgents: enabledList
+      enabledMode: nextSpec.mode,
+      enabledAgents: nextSpec.agents
     });
   }));
 
@@ -716,7 +731,7 @@ function createTimeGrainRouter(options = {}) {
       return res.status(400).json({ status: 'error', error: '成员名不合法' });
     }
     const removeSlot = req.body?.removeSlot !== false;
-    const { plugin } = resolveRuntime();
+    const { store, plugin } = resolveRuntime();
     const resolvedDir = path.resolve(agentDir);
     const agentFile = path.resolve(resolvedDir, `${rawName}.txt`);
     if (!agentFile.startsWith(resolvedDir + path.sep)) {
@@ -736,14 +751,20 @@ function createTimeGrainRouter(options = {}) {
     }
 
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
+    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
     let enabledUpdated = false;
-    let nextList = enabledList;
-    if (enabledList.includes(rawName)) {
-      nextList = enabledList.filter((x) => x !== rawName);
-      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: nextList.join(',') });
+    let nextSpec = enabledSpec;
+    if (enabledSpec.mode === 'list' && enabledSpec.agents.includes(rawName)) {
+      const remaining = enabledSpec.agents.filter((x) => x !== rawName);
+      nextSpec = remaining.length > 0 ? { mode: 'list', agents: remaining } : { mode: 'none', agents: [] };
+      const serialized = serializeEnabledAgentsSpec(nextSpec);
+      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: serialized });
       enabledUpdated = true;
-      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: nextList.join(',') });
+      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: serialized });
+    }
+
+    if (store?.getMeta?.(rawName)) {
+      store.setPaused(rawName, true);
     }
 
     return res.json({
@@ -751,7 +772,8 @@ function createTimeGrainRouter(options = {}) {
       agentName: rawName,
       slotRemoved,
       enabledUpdated,
-      enabledAgents: nextList
+      enabledMode: nextSpec.mode,
+      enabledAgents: nextSpec.agents
     });
   }));
 

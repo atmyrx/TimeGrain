@@ -649,15 +649,35 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
     return { ...lastScoreStats };
   }
 
-  function detectStaleDiaryConflicts(systemText, inactiveFacts = [], closedThreads = []) {
+  function filterReAdoptedInactiveFacts(inactiveFacts = [], activeFacts = null) {
+    if (!Array.isArray(inactiveFacts) || inactiveFacts.length === 0) return [];
+    if (!Array.isArray(activeFacts) || activeFacts.length === 0) return inactiveFacts;
+    const normKV = (v) => String(v || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    const activeSet = new Set();
+    for (const af of activeFacts) {
+      const ak = normKV(af?.key);
+      const av = normKV(af?.value);
+      if (ak && av) activeSet.add(`${ak}::${av}`);
+    }
+    if (activeSet.size === 0) return inactiveFacts;
+    return inactiveFacts.filter((f) => {
+      const fk = normKV(f?.key);
+      const fv = normKV(f?.value);
+      if (!fk || !fv) return true;
+      return !activeSet.has(`${fk}::${fv}`);
+    });
+  }
+
+  function detectStaleDiaryConflicts(systemText, inactiveFacts = [], closedThreads = [], options = {}) {
     if (!systemText || typeof systemText !== 'string') return [];
     const { diaryText } = extractRecalledDiaryContext(systemText);
     if (!diaryText) return [];
 
+    const effectiveInactiveFacts = filterReAdoptedInactiveFacts(inactiveFacts, options?.activeFacts);
     const conflicts = [];
     const seen = new Set();
 
-    for (const fact of inactiveFacts) {
+    for (const fact of effectiveInactiveFacts) {
       const value = String(fact?.value || '').trim();
       if (value.length < 2) continue;
       const exact = diaryText.includes(value);
@@ -692,8 +712,9 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
     return conflicts.slice(0, 3);
   }
 
-  async function detectSemanticDiaryConflicts(systemText, inactiveFacts = [], closedThreads = [], { threshold = 0.78, timeoutMs = 350, queryText = '' } = {}) {
-    const lexical = detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads);
+  async function detectSemanticDiaryConflicts(systemText, inactiveFacts = [], closedThreads = [], { threshold = 0.78, timeoutMs = 350, queryText = '', activeFacts = null } = {}) {
+    const effectiveInactiveFacts = filterReAdoptedInactiveFacts(inactiveFacts, activeFacts);
+    const lexical = detectStaleDiaryConflicts(systemText, effectiveInactiveFacts, closedThreads);
     if (lexical.length >= 3 || !hasSemanticBridge) {
       return lexical;
     }
@@ -711,7 +732,7 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
       if (!diaryChunks.length) return lexical;
 
       const relevanceHay = `${diaryText}\n${String(queryText || '')}`.trim();
-      const candidateFacts = inactiveFacts
+      const candidateFacts = effectiveInactiveFacts
         .map((fact) => ({
           fact,
           val: String(fact?.value || '').trim(),

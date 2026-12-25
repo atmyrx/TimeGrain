@@ -247,15 +247,19 @@ function renderSoulContext({
   }
 
   // 4. Experiences (relevance-aware + cross-scene strong match + trial marker)
+  const hasExpQuery = Boolean(String(queryText || '').trim());
   const expScores = getScores(experiences, (e) => ({
     text: `${e.trigger_cue || ''} ${e.behavior_guidance || ''}`,
     cue: e.trigger_cue || ''
   }), 'experiences');
   const filteredExp = experiences
     .map((e) => ({ e, score: expScores.get(e) || 0 }))
-    .filter(({ e, score }) => (
-      !e.scene || e.scene === 'global' || e.scene === 'all' || e.scene === scene || score >= 0.35
-    ));
+    .filter(({ e, score }) => {
+      if (e.status === 'trial' && hasExpQuery && score < 0.18) {
+        return false;
+      }
+      return !e.scene || e.scene === 'global' || e.scene === 'all' || e.scene === scene || score >= 0.35;
+    });
   const hasRelevantExp = filteredExp.some((x) => x.score >= 0.18);
   const matchingExp = filteredExp
     .sort((a, b) => {
@@ -453,8 +457,8 @@ function renderSoulContext({
   const allBlocks = [...fixedBlocks, ...kept];
   if (includeToolHint) {
     allBlocks.push(
-      '【记录速查】仅当情绪、约定、对方偏好或经验真有变化时按需静默调用 TimeGrain（可带 archery: no_reply；日常闲聊无需每轮调用，也别说出“系统/记录”等出戏词）：' +
-      'command=affect(mood,reason,intensity,threadId) | remember(category,key[尽量用简短中文主题如观影偏好/饮食喜好；不记开发批次或他人档案],value,scope,mode=auto|append|replace,temporaryHours) | thread(action=open|resolve|no_follow_up,title,summary,id) | pill(text) | experience(scene,trigger,guidance — 仅记人格/相处原则，勿记命令或路径) | interest(action,topic) | milestone(title,eventDate) | leisure(action=record[记已完成探索]|continue[留待续小书签，无需先建兴趣，最多3条],summary,topic,afterHours=0.5) | share(title,message,workId — 正式主动新话题出口)'
+      '【记录速查】有变化时静默调 TimeGrain（勿提“系统/记录”）：' +
+      'affect(mood,reason)|remember(category,key,value,mode,temporaryHours)|thread(open|resolve|no_follow_up,title,id)|pill(text)|experience(trigger,guidance)|interest(topic)|milestone(title,date)|leisure(record|continue,topic,summary)|share(title,message)'
     );
   }
 

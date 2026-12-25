@@ -7,6 +7,7 @@ const coreAffect = require('./core/affect');
 const { injectContext, findSlots } = require('./core/inject');
 const { resolveRequestIdentity, cleanName } = require('./core/identity');
 const { detectScene, renderSoulContext } = require('./core/context');
+const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('./core/agent-scope');
 const {
   inspectQueryCleanup,
   buildCleanSearchQuery,
@@ -309,11 +310,20 @@ function createTimeGrainPlugin(options = {}) {
         console.warn('[TimeGrain] Legacy SQLite delta-sync skipped:', syncErr.message);
       }
     }
-    const enabledAgents = parseList(pickCfg(cfg, 'ENABLED_AGENTS'));
+    const enabledSpec = parseEnabledAgentsSpec(pickCfg(cfg, 'ENABLED_AGENTS'));
+    const enabledAgents = enabledSpec.agents;
+
+    function isAgentEnabled(name) {
+      return isAgentAllowedBySpec(name, {
+        mode: runtimeConfig.enabledMode,
+        agents: runtimeConfig.enabledAgents
+      });
+    }
 
     runtimeConfig = {
       debug,
       dbPath,
+      enabledMode: enabledSpec.mode,
       enabledAgents,
       budget: Math.max(100, Math.min(4096, Math.round(toNum(pickCfg(cfg, 'CONTEXT_BUDGET'), 1100)))),
       driftInterval: Math.max(0, Math.round(toNum(pickCfg(cfg, 'DRIFT_CHECK_TURNS'), 20))),
@@ -389,6 +399,7 @@ function createTimeGrainPlugin(options = {}) {
         busyChatMinutes: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
         sparkProbability: finiteNum(pickCfg(cfg, 'SPARK_PROBABILITY'), 0.25, { min: 0, max: 1 }),
         tickIntervalMs: Math.round(finiteNum(pickCfg(cfg, 'TICK_MINUTES'), 30, { min: 1 })) * 60000,
+        enabledMode: enabledSpec.mode,
         targetAgents: enabledAgents
       }
     });
@@ -415,6 +426,7 @@ function createTimeGrainPlugin(options = {}) {
         cooldownMinutes: toNum(pickCfg(cfg, 'REFLECT_COOLDOWN_MINUTES'), 30),
         checkMinutes: toNum(pickCfg(cfg, 'REFLECT_CHECK_MINUTES'), 5),
         timeoutMs: toNum(pickCfg(cfg, 'REFLECT_TIMEOUT_MS'), 120000),
+        enabledMode: enabledSpec.mode,
         targetAgents: enabledAgents
       }
     });
@@ -441,6 +453,7 @@ function createTimeGrainPlugin(options = {}) {
         quietEnd: pickCfg(cfg, 'QUIET_END') || '08:30',
         tickMinutes: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_TICK_MINUTES'), 30, { min: 1, max: 240 })),
         shareEnabled: toBool(pickCfg(cfg, 'LEISURE_SHARE_ENABLED'), false),
+        enabledMode: enabledSpec.mode,
         targetAgents: enabledAgents
       }
     });
@@ -466,7 +479,7 @@ function createTimeGrainPlugin(options = {}) {
 
     initialized = true;
     console.log(
-      `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledAgents.length ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
+      `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledSpec.mode === 'none' ? 'none' : enabledSpec.mode === 'list' ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
     );
     return { status: 'initialized', version: '1.0.0' };
   }
@@ -482,7 +495,7 @@ function createTimeGrainPlugin(options = {}) {
         }
         return messages;
       }
-      if (runtimeConfig.enabledAgents.length > 0 && !runtimeConfig.enabledAgents.includes(identity.agentName)) {
+      if (!isAgentAllowedBySpec(identity.agentName, { mode: runtimeConfig.enabledMode, agents: runtimeConfig.enabledAgents })) {
         if (findSlots(messages).length > 0) {
           recordSkip({ agentId: identity.agentName, reason: 'agent_not_enabled', scene: null, detail: identity.identitySource });
           console.warn(`[TimeGrain] skipped: agent_not_enabled (${identity.agentName}, source=${identity.identitySource})`);
@@ -531,7 +544,7 @@ function createTimeGrainPlugin(options = {}) {
         const milestones = paused ? [] : store.getUpcomingMilestones(agentId, now);
         const familyPulse = paused ? [] : store.listFamilyPulse(agentId, now, 2);
         const facts = paused ? [] : store.getActiveFactsForScene(agentId, scene, now);
-        const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId);
+        const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId, { scene, now });
         const closedThreads = paused ? [] : store.listThreads(agentId, {
           statuses: ['resolved', 'no_follow_up'],
           now
@@ -570,8 +583,8 @@ function createTimeGrainPlugin(options = {}) {
         const staleConflicts = paused
           ? []
           : memoryBridge.hasSemanticBridge
-            ? await memoryBridge.detectSemanticDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { queryText: searchQuery })
-            : memoryBridge.detectStaleDiaryConflicts(identity.systemText, inactiveFacts, closedThreads);
+            ? await memoryBridge.detectSemanticDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { queryText: searchQuery, activeFacts: facts })
+            : memoryBridge.detectStaleDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { activeFacts: facts });
 
         const needDriftCheck =
           identity.isRealUserDirect &&
@@ -699,7 +712,7 @@ function createTimeGrainPlugin(options = {}) {
           lastLoggedInjectionByAgent.set(agentId, { sig: injSig, at: now });
         }
 
-        if (identity.isRealUserDirect) {
+        if (identity.isRealUserDirect && !paused) {
           store.ensureMeta(agentId, now);
           reflector?.notifyActivity?.(agentId);
           store.recordUserTurn(agentId, now, rendered.driftShown ? runtimeConfig.driftInterval : 0);
@@ -734,11 +747,13 @@ function createTimeGrainPlugin(options = {}) {
       return { status: 'error', error: 'TimeGrain 尚未初始化' };
     }
     const callerAgent = cleanName(directContext?.agentName) || cleanName(directContext?.maid) || cleanName(args?.agentName) || cleanName(args?.maid);
-    if (runtimeConfig.enabledAgents.length > 0 && callerAgent && !runtimeConfig.enabledAgents.includes(callerAgent)) {
+    if (callerAgent && !isAgentAllowedBySpec(callerAgent, { mode: runtimeConfig.enabledMode, agents: runtimeConfig.enabledAgents })) {
       recordSkip({ agentId: callerAgent, reason: 'tool_agent_not_enabled', scene: null, detail: String(args?.command || 'inspect') });
       return { status: 'error', error: `成员「${callerAgent}」尚未启用 TimeGrain` };
     }
-    reflector?.notifyActivity?.(callerAgent || null);
+    if (!callerAgent || store?.getMeta(callerAgent)?.paused !== 1) {
+      reflector?.notifyActivity?.(callerAgent || null);
+    }
     return toolHandler.processToolCall(args, directContext);
   }
 
@@ -788,7 +803,7 @@ function createTimeGrainPlugin(options = {}) {
       : detectScene(cleanQuery || queryText);
 
     const facts = paused ? [] : store.getActiveFactsForScene(agentId, resolvedScene, now);
-    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId);
+    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId, { scene: resolvedScene, now });
     const closedThreads = paused ? [] : store.listThreads(agentId, { statuses: ['resolved', 'no_follow_up'], now });
     const experiences = paused ? [] : store.listExperiences(agentId, { statuses: ['active', 'trial'] });
     const interests = paused ? [] : store.listInterests(agentId, { statuses: ['active'] });
@@ -819,8 +834,8 @@ function createTimeGrainPlugin(options = {}) {
     const staleConflicts = paused || !systemText
       ? []
       : (allowSemanticSystemConflict && memoryBridge?.hasSemanticBridge)
-        ? await memoryBridge.detectSemanticDiaryConflicts(systemText, inactiveFacts, closedThreads, { queryText: cleanQuery })
-        : (memoryBridge ? memoryBridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads) : []);
+        ? await memoryBridge.detectSemanticDiaryConflicts(systemText, inactiveFacts, closedThreads, { queryText: cleanQuery, activeFacts: facts })
+        : (memoryBridge ? memoryBridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads, { activeFacts: facts }) : []);
 
     const rendered = renderSoulContext({
       scene: resolvedScene,
@@ -908,11 +923,20 @@ function createTimeGrainPlugin(options = {}) {
 
   function updateRuntimeConfig(patch = {}) {
     if (hasCfg(patch, 'ENABLED_AGENTS')) {
-      const next = parseList(pickCfg(patch, 'ENABLED_AGENTS'));
-      runtimeConfig.enabledAgents = next;
-      if (scheduler?.config) scheduler.config.targetAgents = next;
-      if (reflector?.config) reflector.config.targetAgents = next;
-      if (leisure) leisure.updateConfig({ targetAgents: next });
+      const nextSpec = parseEnabledAgentsSpec(pickCfg(patch, 'ENABLED_AGENTS'));
+      runtimeConfig.enabledMode = nextSpec.mode;
+      runtimeConfig.enabledAgents = nextSpec.agents;
+      if (scheduler?.updateConfig) scheduler.updateConfig({ enabledMode: nextSpec.mode, targetAgents: nextSpec.agents });
+      else if (scheduler?.config) {
+        scheduler.config.enabledMode = nextSpec.mode;
+        scheduler.config.targetAgents = nextSpec.agents;
+      }
+      if (reflector?.updateConfig) reflector.updateConfig({ enabledMode: nextSpec.mode, targetAgents: nextSpec.agents });
+      else if (reflector?.config) {
+        reflector.config.enabledMode = nextSpec.mode;
+        reflector.config.targetAgents = nextSpec.agents;
+      }
+      if (leisure) leisure.updateConfig({ enabledMode: nextSpec.mode, targetAgents: nextSpec.agents });
     }
     if (hasCfg(patch, 'CONTEXT_BUDGET')) {
       runtimeConfig.budget = Math.max(100, Math.min(4096, Math.round(toNum(pickCfg(patch, 'CONTEXT_BUDGET'), runtimeConfig.budget || 1100))));
@@ -986,9 +1010,11 @@ function createTimeGrainPlugin(options = {}) {
   function buildClientStatusPayload(focusAgentName = '') {
     if (!initialized || !store) return null;
     const now = clock();
-    const names = Array.isArray(runtimeConfig.enabledAgents) && runtimeConfig.enabledAgents.length > 0
-      ? runtimeConfig.enabledAgents
-      : store.listAgents().map((a) => a.agent_id);
+    const names = runtimeConfig.enabledMode === 'none'
+      ? []
+      : runtimeConfig.enabledMode === 'list'
+        ? runtimeConfig.enabledAgents
+        : store.listAgents().map((a) => a.agent_id);
 
     const agents = names.map((name) => {
       const meta = store.getMeta(name) || {

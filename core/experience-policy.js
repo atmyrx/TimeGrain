@@ -110,10 +110,125 @@ function isSameEventEvidence(existingEvidenceNote = '', newEvidenceNote = '') {
   return false;
 }
 
+const DOUBLE_NEGATION_RE = /(?:不得不|不能不|不可不|未尝不|无不|并非不|不是不)/g;
+const A_NOT_A_RE = /([是否需能会可好行对妥当够愿敢该要懂明清方])(?:[\u4e00-\u9fa5])?不\1/g;
+const NEUTRAL_NEG_WORD_RE = /(?:不同|不少|不仅|不但|不过|不妨|不论|不管|无论|无关|无妨|不知不觉|不经意|不一定|不确定|拿不准|差不多|好不容易|时不时|动不动|非常|非凡|不至于|不光|不止)/g;
+const NEGATION_MARKER_RE = /(?:不要|不用|不必|不可|不该|不应该|不宜|不得|不许|不能|不再|绝不|切勿|请勿|切忌|严禁|禁止|避免|无需|无须|勿|别|忌|没有|没|不|减少|克制|少(?=[问说提给用做催追讲写打干插展开解释打断追问干预说教])|\b(?:do\s+not|don't|never|avoid|refrain|stop|no\s+need)\b)/gi;
+
+const DIRECTIVE_ANTONYM_PAIRS = [
+  ['主动', '被动'],
+  ['详细', '简短'],
+  ['详细', '精简'],
+  ['展开', '简短'],
+  ['展开', '精简'],
+  ['直白', '委婉'],
+  ['直接', '委婉'],
+  ['直接', '含蓄'],
+  ['保留', '删除'],
+  ['保留', '移除'],
+  ['开启', '关闭'],
+  ['多问', '少问'],
+  ['多说', '少说'],
+  ['立刻', '暂缓'],
+  ['马上', '暂缓']
+];
+
+function sanitizePolarityText(s) {
+  return String(s || '')
+    .trim()
+    .toLowerCase()
+    .replace(DOUBLE_NEGATION_RE, '必')
+    .replace(A_NOT_A_RE, '询问')
+    .replace(NEUTRAL_NEG_WORD_RE, '中性');
+}
+
+function countNegationMarkers(s) {
+  const str = String(s || '');
+  NEGATION_MARKER_RE.lastIndex = 0;
+  const matches = str.match(NEGATION_MARKER_RE);
+  return matches ? matches.length : 0;
+}
+
+function hasDiffNegation(s) {
+  return countNegationMarkers(s) > 0 || /^[不没无勿别禁忌免少减]/.test(String(s || ''));
+}
+
+function sharedContentCharsCount(a, b) {
+  const ca = new Set(Array.from(normalizePolicyText(a)));
+  const cb = new Set(Array.from(normalizePolicyText(b)));
+  let n = 0;
+  for (const ch of ca) {
+    if (cb.has(ch)) n += 1;
+  }
+  return n;
+}
+
+/**
+ * Detect whether two experience guidance strings express opposite / contradictory polarity.
+ * Distinguishes single-character negation flips ("应该..." vs "不应该...") from
+ * same-direction negative paraphrases ("少讲..." vs "不要讲...").
+ */
+function hasOppositeExperiencePolarity(a, b) {
+  const sa = sanitizePolarityText(a);
+  const sb = sanitizePolarityText(b);
+  if (!sa || !sb) return false;
+
+  const na = normalizePolicyText(sa);
+  const nb = normalizePolicyText(sb);
+  if (!na || !nb || na === nb) return false;
+
+  // Check 1: Residual diff negation XOR (handles multi-clause sentences cleanly)
+  const minLen = Math.min(na.length, nb.length);
+  let p = 0;
+  while (p < minLen && na[p] === nb[p]) p += 1;
+  let q = 0;
+  while (q < minLen - p && na[na.length - 1 - q] === nb[nb.length - 1 - q]) q += 1;
+  const pureDiffA = na.slice(p, na.length - q);
+  const pureDiffB = nb.slice(p, nb.length - q);
+  if (pureDiffA.length <= 8 && pureDiffB.length <= 8 && (pureDiffA || pureDiffB)) {
+    if (hasDiffNegation(pureDiffA) !== hasDiffNegation(pureDiffB)) {
+      return true;
+    }
+  }
+
+  // Check 2: Clause-aligned & whole-string negation parity
+  const clausesA = sa.split(/[，,；;。！!？?]+/).map((x) => x.trim()).filter(Boolean);
+  const clausesB = sb.split(/[，,；;。！!？?]+/).map((x) => x.trim()).filter(Boolean);
+  if (clausesA.length === clausesB.length && clausesA.length > 0) {
+    for (let i = 0; i < clausesA.length; i++) {
+      if (sharedContentCharsCount(clausesA[i], clausesB[i]) >= 2) {
+        if ((countNegationMarkers(clausesA[i]) > 0) !== (countNegationMarkers(clausesB[i]) > 0)) {
+          return true;
+        }
+      }
+    }
+  } else if ((countNegationMarkers(sa) > 0) !== (countNegationMarkers(sb) > 0)) {
+    return true;
+  }
+
+  // Check 3: Directive antonym pairs under equal negation parity
+  const negA = countNegationMarkers(sa) > 0;
+  const negB = countNegationMarkers(sb) > 0;
+  if (negA === negB) {
+    for (const [w1, w2] of DIRECTIVE_ANTONYM_PAIRS) {
+      const aHas1 = sa.includes(w1) && !sa.includes(w2);
+      const aHas2 = sa.includes(w2) && !sa.includes(w1);
+      const bHas1 = sb.includes(w1) && !sb.includes(w2);
+      const bHas2 = sb.includes(w2) && !sb.includes(w1);
+      if ((aHas1 && bHas2) || (aHas2 && bHas1)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 module.exports = {
   assessExperienceAdmission,
   extractSourceTokens,
   attachSourceToken,
   isSameEventEvidence,
-  policyBigramSimilarity
+  policyBigramSimilarity,
+  hasOppositeExperiencePolarity
 };

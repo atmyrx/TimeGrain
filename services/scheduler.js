@@ -1,6 +1,7 @@
 'use strict';
 
 const { HOUR_MS } = require('../core/affect');
+const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('../core/agent-scope');
 
 function parseHHMM(str, fallbackMinutes) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(str || '').trim());
@@ -86,8 +87,13 @@ function createScheduler({
     busyChatMinutes: Math.round(finiteNum(config.busyChatMinutes, 15, { min: 0, max: 240 })),
     sparkProbability: finiteNum(config.sparkProbability, 0.25, { min: 0, max: 1 }),
     tickIntervalMs: Math.round(finiteNum(config.tickIntervalMs, 30 * 60000, { min: 60000 })),
-    targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
+    enabledMode: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).mode,
+    targetAgents: parseEnabledAgentsSpec(config.targetAgents, config.enabledMode).agents
   };
+
+  function isTargetAllowed(agentId) {
+    return isAgentAllowedBySpec(agentId, { mode: cfg.enabledMode, agents: cfg.targetAgents });
+  }
 
   const pendingSparks = new Map();
   const inFlightReservations = new Map();
@@ -222,7 +228,7 @@ function createScheduler({
     const meta = store.getMeta(agentId);
     if (meta && meta.paused === 1) return { allowed: false, reason: 'paused' };
     if (!cfg.enabled) return { allowed: false, reason: 'proactive_disabled' };
-    if (cfg.targetAgents.length > 0 && !cfg.targetAgents.includes(agentId)) {
+    if (!isTargetAllowed(agentId)) {
       return { allowed: false, reason: 'agent_not_enabled' };
     }
     if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
@@ -270,7 +276,7 @@ function createScheduler({
       const busyMs = cfg.busyChatMinutes * 60000;
       // Fair ordering: least-recently-proactive agent first (deterministic tie-break by agent_id).
       const allAgents = store.listAgents()
-        .filter((m) => m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id)))
+        .filter((m) => m.paused === 0 && isTargetAllowed(m.agent_id))
         .sort((a, b) => ((a.last_proactive_at || 0) - (b.last_proactive_at || 0)) || (String(a.agent_id) < String(b.agent_id) ? -1 : String(a.agent_id) > String(b.agent_id) ? 1 : 0));
 
       const actions = [];
@@ -416,9 +422,16 @@ function createScheduler({
     if (patch.busyChatMinutes !== undefined) cfg.busyChatMinutes = Math.round(finiteNum(patch.busyChatMinutes, 15, { min: 0, max: 240 }));
     if (patch.sparkProbability !== undefined) cfg.sparkProbability = finiteNum(patch.sparkProbability, 0.25, { min: 0, max: 1 });
     if (patch.tickIntervalMs !== undefined) cfg.tickIntervalMs = Math.round(finiteNum(patch.tickIntervalMs, 30 * 60000, { min: 60000 }));
-    if (Array.isArray(patch.targetAgents)) cfg.targetAgents = patch.targetAgents;
+    if (patch.targetAgents !== undefined || patch.enabledMode !== undefined) {
+      const spec = parseEnabledAgentsSpec(
+        patch.targetAgents !== undefined ? patch.targetAgents : cfg.targetAgents,
+        patch.enabledMode !== undefined ? patch.enabledMode : cfg.enabledMode
+      );
+      cfg.enabledMode = spec.mode;
+      cfg.targetAgents = spec.agents;
+    }
     stop();
-    if (cfg.enabled) start();
+    if (cfg.enabled && cfg.enabledMode !== 'none') start();
     return { ...cfg };
   }
 

@@ -20,7 +20,7 @@
   "configSchema": {
     "TIMEGRAIN_ENABLED_AGENTS": {
       "type": "string",
-      "description": "启用 TimeGrain 的成员名单（英文逗号分隔）；留空表示自动匹配所有包含 {{TimeGrain::成员名}} 的成员（向下兼容 {{AgentSoul::成员名}} 与 AGENTSOUL_* 变量）。",
+      "description": "启用 TimeGrain 的成员名单（英文逗号分隔）。三态语义：留空或 * 表示按槽位全部启用；填具体名单表示仅这些成员启用；填 none 表示显式全部停用（向下兼容 {{AgentSoul::成员名}} 与 AGENTSOUL_* 变量）。",
       "default": ""
     },
     "TIMEGRAIN_CONTEXT_BUDGET": {
