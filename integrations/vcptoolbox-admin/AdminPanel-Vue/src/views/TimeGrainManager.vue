@@ -1833,7 +1833,7 @@ function drawAstrolabeFrame() {
   ctx.font = "12px monospace";
   ctx.textAlign = "left";
   ctx.fillStyle = "rgba(251, 191, 36, 0.90)";
-  ctx.fillText(`AST-V8 // T+${hrs.toFixed(1)}H`, 20, 26);
+  ctx.fillText(`TG-1.0 // T+${hrs.toFixed(1)}H`, 20, 26);
 
   ctx.textAlign = "right";
   ctx.fillStyle = "rgba(186, 230, 253, 0.86)";

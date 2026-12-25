@@ -1598,7 +1598,7 @@
         ctx.font = isCockpit ? '11px monospace' : '10px monospace';
         ctx.textAlign = 'left';
         ctx.fillStyle = 'rgba(251, 191, 36, 0.90)';
-        ctx.fillText(isCockpit ? `AST-V8 // T+${hrs.toFixed(1)}H` : `T+${hrs.toFixed(0)}H`, isCockpit ? 18 : 14, isCockpit ? 24 : 18);
+        ctx.fillText(isCockpit ? `TG-1.0 // T+${hrs.toFixed(1)}H` : `T+${hrs.toFixed(0)}H`, isCockpit ? 18 : 14, isCockpit ? 24 : 18);
         ctx.textAlign = 'right';
         ctx.fillStyle = 'rgba(186, 230, 253, 0.86)';
         const vStr = `${tel.vAvg >= 0 ? '+' : ''}${tel.vAvg.toFixed(2)}`;
