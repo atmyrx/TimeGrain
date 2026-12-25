@@ -1,6 +1,6 @@
-# AgentSoul 8.0 · 配套集成说明
+# TimeGrain 1.0.0 · 配套集成说明
 
-本目录收录了 **AgentSoul 8.0 · 岁月有痕** 的两项可选配套组件，帮助你在不同宿主环境中按需启用可视化管理面板与侧栏心境伴侣。
+本目录收录了 **TimeGrain 1.0.0 · 岁月有痕** 的两项可选配套组件，帮助你在不同宿主环境中按需启用可视化管理面板与侧栏心境伴侣。
 
 > 若仅需核心人格连续性、心境衰减与成长记录能力，只需安装仓库根目录的核心插件即可（已内置 `routes/admin.js` 管理路由与 `configSchema` 配置表单，受 VCPToolBox 中央插件开关统一管制）；本目录内容均为**可选**界面扩展。
 
@@ -11,7 +11,7 @@
 1. 将本仓库根目录的核心插件文件复制到：
 
    ```text
-   VCPToolBox/Plugin/AgentSoulV8/
+   VCPToolBox/Plugin/TimeGrain/
    ```
 
    （不需要复制 `integrations/` 与 `.git/`；请勿覆盖已有的 `config.env` 与 `data/`。）
@@ -20,29 +20,29 @@
 3. 在需要接入的成员人设文件中添加独立一行：
 
    ```text
-   {{AgentSoul::成员名}}
+   {{TimeGrain::成员名}}
    ```
 
-4. 重启或重载 `VCPToolBox`。核心插件会通过官方 4 参数 `registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath)` 自动挂载管理路由 `/admin_api/agent-soul-v8/*` 与只读状态接口 `/v1/agentsoul/status`；停用插件后接口随之停止挂载，**无需修改 VCPToolBox 后端核心源码**。
+4. 重启或重载 `VCPToolBox`。核心插件会通过官方 4 参数 `registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath)` 自动挂载管理路由 `/admin_api/time-grain/*` 与只读状态接口 `/v1/timegrain/status`；停用插件后接口随之停止挂载，**无需修改 VCPToolBox 后端核心源码**。
 
 ---
 
 ## 2. VCPChat 右侧栏心境伴侣（推荐，零核心文件改动）
 
-`vcpchat-plugin/AgentSoulSideCard/` 为原生 `renderer` 前端插件，直接挂载在 VCPChat 右侧栏首页「工具」区上方，**无需修改 VCPChat 核心源码**，且统一受 VCPChat 中央 **插件管理器 → Renderer 渲染层插件** 开关管制。
+`vcpchat-plugin/TimeGrainSideCard/` 为原生 `renderer` 前端插件，直接挂载在 VCPChat 右侧栏首页「工具」区上方，**无需修改 VCPChat 核心源码**，且统一受 VCPChat 中央 **插件管理器 → Renderer 渲染层插件** 开关管制。
 
 ### 安装步骤
 
 1. 将目录复制到 VCPChat 插件目录（与本机运行态一致，随包提供 `plugin-manifest.json`，未启用后端时自动静默隐藏）：
 
    ```text
-   integrations/vcpchat-plugin/AgentSoulSideCard/
-     → VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
+   integrations/vcpchat-plugin/TimeGrainSideCard/
+     → VCPChat/VCPDistributedServer/Plugin/TimeGrainSideCard/
    ```
 
 2. 重启或刷新 VCPChat 客户端。如需随时停用，可在 **VCP 插件管理器 → Renderer 渲染层插件** 中关闭（会自动重命名为 `plugin-manifest.json.block`）；若合入 VCPChat 主仓库且上游要求默认关闭，在对应 PR 中改为 `.block` 即可。
-3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 AgentSoul 8.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/agentsoul/status` 拉取状态，并在不可用时自动隐藏。
-4. 插件同时向官方 `window.VCPContributions.commands` 注册 `agentsoul.open-cockpit` 命令（卸载时自动注销）。
+3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 TimeGrain 1.0.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/timegrain/status` 拉取状态，并在不可用时自动隐藏。
+4. 插件同时向官方 `window.VCPContributions.commands` 注册 `timegrain.open-cockpit` 命令（卸载时自动注销）。
 
 ### 功能亮点
 
@@ -60,14 +60,17 @@
 核心插件已自带管理端后端路由 `routes/admin.js`（通过官方 4 参数 `registerRoutes` 动态挂载），**无需再向 `VCPToolBox/routes/admin/` 复制文件，也无需修改 `routes/adminPanelRoutes.js`**。仅需按需复制 Vue 管理页面：
 
 ```text
-integrations/vcptoolbox-admin/AdminPanel-Vue/src/api/agentSoulV8.ts
-  → VCPToolBox/AdminPanel-Vue/src/api/agentSoulV8.ts
+integrations/vcptoolbox-admin/AdminPanel-Vue/src/api/timeGrain.ts
+  → VCPToolBox/AdminPanel-Vue/src/api/timeGrain.ts
 
-integrations/vcptoolbox-admin/AdminPanel-Vue/src/views/AgentSoulManager.vue
-  → VCPToolBox/AdminPanel-Vue/src/views/AgentSoulManager.vue
+integrations/vcptoolbox-admin/AdminPanel-Vue/src/features/timeGrain/TimeGrainPagination.vue
+  → VCPToolBox/AdminPanel-Vue/src/features/timeGrain/TimeGrainPagination.vue
 
-integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/AgentSoulCard.vue
-  → VCPToolBox/AdminPanel-Vue/src/components/dashboard/contrib/AgentSoulCard.vue
+integrations/vcptoolbox-admin/AdminPanel-Vue/src/views/TimeGrainManager.vue
+  → VCPToolBox/AdminPanel-Vue/src/views/TimeGrainManager.vue
+
+integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/TimeGrainCard.vue
+  → VCPToolBox/AdminPanel-Vue/src/components/dashboard/contrib/TimeGrainCard.vue
 ```
 
 ### 3.2 注册前端路由入口
@@ -75,31 +78,32 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
 1. 在 `VCPToolBox/AdminPanel-Vue/src/api/index.ts` 中导出 API 模块：
 
    ```ts
-   export { agentSoulV8Api } from "./agentSoulV8";
-   export type * from "./agentSoulV8";
+   export { timeGrainApi } from "./timeGrain";
+   export type * from "./timeGrain";
    ```
 
 2. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/components.ts` 中注册异步组件：
 
    ```ts
-   "agent-soul-manager": () => import("@/views/AgentSoulManager.vue"),
+   "time-grain-manager": () => import("@/views/TimeGrainManager.vue"),
    ```
 
-3. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 中扩展按插件显示侧栏入口的能力并注册路由（仅在启用 `AgentSoul` 插件时显示）：
+3. 在 `VCPToolBox/AdminPanel-Vue/src/app/routes/manifest.ts` 中扩展按插件显示侧栏入口的能力并注册路由（仅在启用 `TimeGrain` 或兼容旧版 `AgentSoul` 插件时显示）：
 
-   - 在 `AppRouteId` 联合类型中加入 `"agent-soul-manager"`。
-   - 在 `AppRouteMeta` 接口中加入可选字段 `requiresPlugin?: string;`。
+   - 在 `AppRouteId` 联合类型中加入 `"time-grain-manager"`。
+   - 在 `AppRouteMeta` 接口中加入可选字段 `requiresPlugin?: string | readonly string[];` 与 `aliases?: readonly string[];`。
    - 在 `APP_ROUTE_MANIFEST` 的 `agentContent` 分组中加入：
 
      ```ts
      {
-       id: "agent-soul-manager",
-       routeName: "AgentSoulManager",
-       path: "/agent-soul-manager",
-       title: "AgentSoul 管理",
+       id: "time-grain-manager",
+       routeName: "TimeGrainManager",
+       path: "/time-grain-manager",
+       aliases: ["/agent-soul-manager"],
+       title: "TimeGrain · 岁月有痕",
        icon: "auto_stories",
        requiresAuth: true,
-       requiresPlugin: "AgentSoul",
+       requiresPlugin: ["TimeGrain", "AgentSoul"],
        navGroup: "agentContent",
        showInSidebar: true,
      },
@@ -114,7 +118,10 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
      }): AppNavItem[] {
        // ... 遍历 APP_ROUTE_MANIFEST 时：
        if (route.requiresPlugin) {
-         if (!options?.pluginsLoaded || !options?.enabledPluginNames?.has(route.requiresPlugin)) {
+         const required = Array.isArray(route.requiresPlugin)
+           ? route.requiresPlugin
+           : [route.requiresPlugin];
+         if (!options?.pluginsLoaded || !required.some((name) => options?.enabledPluginNames?.has(name))) {
            continue;
          }
        }
@@ -151,9 +158,9 @@ integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/Ag
    });
    ```
 
-   > 若你是在维护本地多插件分叉（如已修改过 `Sidebar.vue` / `PluginConfig.vue` 接入自定义 `pluginPanels`），向官方 `VCPToolBox` 提交 AgentSoul PR 时**请勿整文件覆盖**这两个文件，仅保留上述 `ensurePluginsLoaded()` 改动即可。
+   > 若你是在维护本地多插件分叉（如已修改过 `Sidebar.vue` / `PluginConfig.vue` 接入自定义 `pluginPanels`），向官方 `VCPToolBox` 提交 TimeGrain PR 时**请勿整文件覆盖**这两个文件，仅保留上述 `ensurePluginsLoaded()` 改动即可。
 
-6. （可选）若启用仪表盘概览卡片 `AgentSoulCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `agentSoulV8: { getOverview: agentSoulV8Api.getOverview }` 与 `SoulV8Overview` / `SoulV8AgentSummary` 类型供卡片只读调用。
+6. （可选）若启用仪表盘概览卡片 `TimeGrainCard.vue`，在 `AdminPanel-Vue/src/components/dashboard/contrib/_sdk.ts` 中导出 `timeGrain: { getOverview: timeGrainApi.getOverview }`（可按需保留 `agentSoulV8` 兼容别名）与 `SoulV8Overview` / `SoulV8AgentSummary` 类型供卡片只读调用。
 
 ### 3.3 重新构建前端
 
@@ -162,4 +169,4 @@ cd VCPToolBox/AdminPanel-Vue
 npm run build
 ```
 
-完成后重启 `VCPToolBox`，启用 `AgentSoul` 插件即可在左侧菜单看到 **AgentSoul 管理**。
+完成后重启 `VCPToolBox`，启用 `TimeGrain` 插件即可在左侧菜单看到 **TimeGrain · 岁月有痕**。

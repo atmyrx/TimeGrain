@@ -249,3 +249,44 @@ test('projectAffects re-infers legacy custom rows, deduplicates duplicate labels
     assert.ok(diff >= minGap, `Expected angular gap >= 29.5 deg, got ${(diff * 180 / Math.PI).toFixed(1)} deg`);
   }
 });
+
+test('soul-tool preserves sibling parameter aliases (note/emotion/summary/text) for affect, thread, and pill', async () => {
+  const { openSoulDb } = require('../store/db');
+  const { createSoulToolHandler } = require('../services/soul-tool');
+  const store = openSoulDb(':memory:');
+  try {
+    const handler = createSoulToolHandler({ store });
+    const affRes = await handler.processToolCall({
+      agentName: '观澜',
+      command: 'affect',
+      emotion: '畅快得意又踏实',
+      intensity: 0.82,
+      note: '和冬竹子一起把日程工作台与指标兜底全套落盘验绿。'
+    });
+    assert.equal(affRes.status, 'success');
+    assert.equal(affRes.result.mood, '畅快得意又踏实');
+    assert.equal(affRes.result.reason, '和冬竹子一起把日程工作台与指标兜底全套落盘验绿。');
+
+    const thrRes = await handler.processToolCall({
+      agentName: '观澜',
+      command: 'thread',
+      action: 'open',
+      topic: '回访本周实证复盘',
+      note: '周五晚间对照真实结果看一遍偏差。'
+    });
+    assert.equal(thrRes.status, 'success');
+    const threads = store.listThreads('观澜', { statuses: ['open'] });
+    assert.equal(threads[0].title, '回访本周实证复盘');
+    assert.equal(threads[0].summary, '周五晚间对照真实结果看一遍偏差。');
+
+    const pillRes = await handler.processToolCall({
+      agentName: '观澜',
+      command: 'pill',
+      note: '下轮回复简短直接一点。'
+    });
+    assert.equal(pillRes.status, 'success');
+    assert.equal(pillRes.result.text, '下轮回复简短直接一点。');
+  } finally {
+    store.close();
+  }
+});

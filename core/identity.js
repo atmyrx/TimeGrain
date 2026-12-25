@@ -1,6 +1,7 @@
 'use strict';
 
 const { findSlots } = require('./inject');
+const { inspectQueryCleanup } = require('./cognition-view');
 
 const TRIGGER_PREFIXES = Object.freeze([
   '[HeartbeatTrigger]',
@@ -11,17 +12,26 @@ const TRIGGER_PREFIXES = Object.freeze([
 ]);
 
 const HOST_WRAPPER_PREFIX_RE = /^(?:\[(?:Tips:这是一条来自AgentAssistant通讯中心[^\]]*|定时通讯上下文:[^\]]*|系统提示:[^\]]*)\]\s*)+/i;
-const INTER_AGENT_WRAPPER_RE = /^(?:\[Tips:这是一条来自AgentAssistant通讯中心|\[定时通讯上下文:)/i;
+const INTER_AGENT_WRAPPER_RE = /^(?:\[Tips:这是一条来自AgentAssistant通讯中心|\[定时通讯上下文:|\[系统提示:|\[系统通知:|\[论坛时间提醒)/i;
+const TOOL_RESULT_USER_RE = /^(?:<<<\[TOOL_RESULT\]>>>|\[工具调用结果|\[Tool Result)/i;
 
 function stripHostWrapperPrefixes(text) {
   return String(text || '').trim().replace(HOST_WRAPPER_PREFIX_RE, '').trim();
 }
 
-function cleanName(value) {
+const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_NAME_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const INVISIBLE_FORMAT_CHARS_RE = /[\u200b-\u200d\ufeff]/g;
+
+function cleanName(value, maxLen = 80) {
   if (typeof value !== 'string') return null;
-  const s = value.trim();
-  if (!s || s.length > 80 || /[\r\n\0]/.test(s)) return null;
+  const s = value.replace(INVISIBLE_FORMAT_CHARS_RE, '').trim();
+  if (!s || s.length > maxLen || UNSAFE_NAME_CHARS_RE.test(s) || PROTO_POLLUTION_KEYS.has(s)) return null;
   return s;
+}
+
+function cleanConversationId(value) {
+  return cleanName(value, 120);
 }
 
 function getTextContent(content) {
@@ -51,6 +61,33 @@ function getLastUserText(messages) {
     }
   }
   return '';
+}
+
+function inspectTurnTail(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { lastUserText: '', isToolContinuation: false };
+  }
+  let sawPostUserStep = false;
+  let sawAnyNonSystem = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg?.role || msg.role === 'system') continue;
+    sawAnyNonSystem = true;
+    if (msg.role !== 'user') {
+      sawPostUserStep = true;
+      continue;
+    }
+    const txt = getTextContent(msg.content);
+    if (TOOL_RESULT_USER_RE.test(txt.trim())) {
+      sawPostUserStep = true;
+      continue;
+    }
+    return { lastUserText: txt, isToolContinuation: sawPostUserStep };
+  }
+  return {
+    lastUserText: getLastUserText(messages),
+    isToolContinuation: sawAnyNonSystem
+  };
 }
 
 function getLastMatch(text, regex) {
@@ -109,7 +146,7 @@ function extractSystemIdentityFallback(messages) {
 /**
  * Lightweight, reliable identity and turn-kind resolver for local single-user VCP.
  * Priority:
- *   1. Explicit AgentSoul slot name ({{AgentSoul::Name}} / [[AgentSoul::Name]]) - zero OneRing dependency
+ *   1. Explicit TimeGrain / legacy AgentSoul slot name ({{TimeGrain::Name}} / {{AgentSoul::Name}}) - zero OneRing dependency
  *   2. Explicit requestConfig fields (agentName / maidName / maid)
  *   3. Host per-request OneRing settlement object (requestConfig.oneRingSettlement.meta)
  *   4. Array metadata (messages.__oneRingMeta)
@@ -142,19 +179,42 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
   const agentName = resolved?.agentName || null;
   const identitySource = resolved?.source || null;
 
-  const conversationId =
-    cleanName(meta?.conversationId) ||
-    cleanName(meta?.topicId) ||
-    cleanName(settlementMeta?.conversationId) ||
-    cleanName(settlementMeta?.topicId) ||
-    cleanName(requestConfig?.conversationId) ||
-    cleanName(requestConfig?.topicId) ||
-    'default';
+  let conversationId = null;
+  let conversationIdSource = 'unknown';
+  const idCandidates = [
+    [requestConfig?.vcpchatExtensions?.requestContext?.topicId, 'vcpchatExtensions.requestContext.topicId'],
+    [requestConfig?.vcpchatExtensions?.topicId, 'vcpchatExtensions.topicId'],
+    [requestConfig?.vcpchatExtensions?.conversationId, 'vcpchatExtensions.conversationId'],
+    [settlementMeta?.replyIdentity?.conversationId, 'oneRingSettlement.replyIdentity.conversationId'],
+    [settlementMeta?.replyIdentity?.topicId, 'oneRingSettlement.replyIdentity.topicId'],
+    [meta?.conversationId, 'oneRingMeta.conversationId'],
+    [meta?.topicId, 'oneRingMeta.topicId'],
+    [settlementMeta?.conversationId, 'oneRingSettlement.conversationId'],
+    [settlementMeta?.topicId, 'oneRingSettlement.topicId'],
+    [requestConfig?.conversationId, 'requestConfig.conversationId'],
+    [requestConfig?.topicId, 'requestConfig.topicId']
+  ];
+  for (const [rawId, source] of idCandidates) {
+    const cleanedId = cleanConversationId(rawId);
+    if (cleanedId) {
+      conversationId = cleanedId;
+      conversationIdSource = source;
+      break;
+    }
+  }
+  if (!conversationId) {
+    conversationId = 'unknown';
+    conversationIdSource = 'unknown';
+  }
 
-  const lastUserText = getLastUserText(messages);
+  const { lastUserText, isToolContinuation } = inspectTurnTail(messages);
   const trimmedUser = lastUserText.trim();
   const unwrappedUser = stripHostWrapperPrefixes(trimmedUser);
-  const isInterAgentCall = INTER_AGENT_WRAPPER_RE.test(trimmedUser);
+  const queryCleanup = inspectQueryCleanup(unwrappedUser || trimmedUser);
+  const isWrapperOnlyNotice =
+    queryCleanup.strippedWrappers.includes('leading_system_notice_envelope') &&
+    queryCleanup.searchQuery === '';
+  const isInterAgentCall = INTER_AGENT_WRAPPER_RE.test(trimmedUser) || isWrapperOnlyNotice;
   const isProactiveTrigger = TRIGGER_PREFIXES.some(
     (prefix) => trimmedUser.startsWith(prefix) || unwrappedUser.startsWith(prefix)
   );
@@ -166,6 +226,7 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
   const isBackground =
     isProactiveTrigger ||
     isInterAgentCall ||
+    isToolContinuation ||
     requestConfig?.background === true ||
     requestConfig?.isCron === true ||
     requestConfig?.internalTask === true;
@@ -174,13 +235,17 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
     agentName,
     identitySource,
     conversationId,
+    conversationIdSource,
     isGroup,
     isBackground,
     isInterAgentCall,
+    isToolContinuation,
     isProactiveTrigger,
     isRealUserDirect: Boolean(agentName && !isGroup && !isBackground && trimmedUser.length > 0),
     lastUserText,
     unwrappedUserText: unwrappedUser,
+    searchQuery: queryCleanup.searchQuery,
+    queryCleanup,
     systemText: collectSystemText(messages)
   };
 }

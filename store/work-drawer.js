@@ -8,6 +8,7 @@ const ALLOWED_WORK_EXTENSIONS = Object.freeze(new Set([
 ]));
 const MAX_WORK_FILE_BYTES = 256 * 1024;
 const MAX_WORK_FILES_PER_AGENT = 50;
+const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\..*)?$/i;
 
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i++) {
@@ -16,9 +17,34 @@ function hasControlChars(str) {
   return false;
 }
 
+function isWindowsReservedName(name) {
+  const raw = String(name || '').trim();
+  if (!raw) return true;
+  const base = path.win32.basename(raw).replace(/[. ]+$/, '');
+  return !base || WIN_RESERVED_DEVICE_RE.test(base);
+}
+
+function isSafeAgentName(agentId) {
+  const clean = String(agentId || '').trim();
+  if (
+    !clean ||
+    clean === '.' ||
+    clean === '..' ||
+    clean.endsWith('.') ||
+    clean.includes('..') ||
+    /[<>:"/\\|?*]/.test(clean) ||
+    hasControlChars(clean) ||
+    clean.length > 80 ||
+    WIN_RESERVED_DEVICE_RE.test(clean)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function sanitizeAgentDirName(agentId) {
   const clean = String(agentId || '').trim();
-  if (!clean || clean === '.' || clean === '..' || /[<>:"/\\|?*]/.test(clean) || hasControlChars(clean) || clean.length > 80) {
+  if (!isSafeAgentName(clean)) {
     throw new Error(`成员目录名不合法：${agentId}`);
   }
   return clean;
@@ -29,12 +55,14 @@ function sanitizeWorkFileName(fileName) {
   if (
     !raw ||
     raw.startsWith('.') ||
+    raw.endsWith('.') ||
     raw.includes('..') ||
     raw.includes('/') ||
     raw.includes('\\') ||
     /[<>:"|?*]/.test(raw) ||
     hasControlChars(raw) ||
-    raw.length > 120
+    raw.length > 120 ||
+    isWindowsReservedName(raw)
   ) {
     throw new Error(`文件名不合法：${fileName}`);
   }
@@ -105,6 +133,8 @@ module.exports = {
   ALLOWED_WORK_EXTENSIONS,
   MAX_WORK_FILE_BYTES,
   MAX_WORK_FILES_PER_AGENT,
+  isWindowsReservedName,
+  isSafeAgentName,
   sanitizeAgentDirName,
   sanitizeWorkFileName,
   writeWorkDrawerFile,

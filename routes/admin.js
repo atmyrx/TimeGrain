@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 
-const AGENTSOUL_SLOT_RE = /(?:\{\{AgentSoul(?:::\s*[^\}\r\n]+)?\}\}|\[\[AgentSoul::\s*[^\]\r\n]+\]\])/;
+const AGENTSOUL_SLOT_RE = /(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*[^\}\r\n]+)?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*[^\]\r\n]+\]\])/;
 const SYSTEM_HELPER_AGENT_RE = /^(?:Dream.+|MemoMaster)$/i;
 const OFFICIAL_PRESET_AGENTS = new Set([
   'Aemeath', 'DeepSeekOfficial', 'Hornet', 'Kerr',
@@ -12,25 +12,26 @@ const OFFICIAL_PRESET_AGENTS = new Set([
 ]);
 
 const EDITABLE_CONFIG_KEYS = new Set([
-  'AGENTSOUL_ENABLED_AGENTS',
-  'AGENTSOUL_CONTEXT_BUDGET',
-  'AGENTSOUL_DRIFT_CHECK_TURNS',
-  'AGENTSOUL_MENTION_COOLDOWN_HOURS',
-  'AGENTSOUL_PROACTIVE_ENABLED',
-  'AGENTSOUL_QUIET_START',
-  'AGENTSOUL_QUIET_END',
-  'AGENTSOUL_DAILY_GLOBAL_LIMIT',
-  'AGENTSOUL_REFLECT_ENABLED',
-  'AGENTSOUL_REFLECT_MODEL',
-  'AGENTSOUL_REFLECT_NUDGE_TURNS',
-  'AGENTSOUL_LEISURE_ENABLED',
-  'AGENTSOUL_LEISURE_FLOOR_ENABLED',
-  'AGENTSOUL_LEISURE_FLOOR_HOURS',
-  'AGENTSOUL_LEISURE_COOLDOWN_HOURS',
-  'AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT',
-  'AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES',
-  'AGENTSOUL_LEISURE_TICK_MINUTES',
-  'AGENTSOUL_LEISURE_SHARE_ENABLED'
+  'TIMEGRAIN_ENABLED_AGENTS',
+  'TIMEGRAIN_CONTEXT_BUDGET',
+  'TIMEGRAIN_DRIFT_CHECK_TURNS',
+  'TIMEGRAIN_MENTION_COOLDOWN_HOURS',
+  'TIMEGRAIN_PROACTIVE_ENABLED',
+  'TIMEGRAIN_QUIET_START',
+  'TIMEGRAIN_QUIET_END',
+  'TIMEGRAIN_DAILY_GLOBAL_LIMIT',
+  'TIMEGRAIN_REFLECT_ENABLED',
+  'TIMEGRAIN_REFLECT_MODEL',
+  'TIMEGRAIN_REFLECT_NUDGE_TURNS',
+  'TIMEGRAIN_REFLECT_TIMEOUT_MS',
+  'TIMEGRAIN_LEISURE_ENABLED',
+  'TIMEGRAIN_LEISURE_FLOOR_ENABLED',
+  'TIMEGRAIN_LEISURE_FLOOR_HOURS',
+  'TIMEGRAIN_LEISURE_COOLDOWN_HOURS',
+  'TIMEGRAIN_LEISURE_DAILY_GLOBAL_LIMIT',
+  'TIMEGRAIN_LEISURE_BUSY_CHAT_MINUTES',
+  'TIMEGRAIN_LEISURE_TICK_MINUTES',
+  'TIMEGRAIN_LEISURE_SHARE_ENABLED'
 ]);
 
 const envFileCache = new Map();
@@ -100,7 +101,7 @@ function parseList(value) {
 
 function stripAgentSoulSlots(content) {
   const stripped = String(content || '').replace(
-    /^[ \t]*(?:\{\{AgentSoul(?:::\s*[^\}\r\n]+)?\}\}|\[\[AgentSoul::\s*[^\]\r\n]+\]\])[ \t]*\r?\n?/gm,
+    /^[ \t]*(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*[^\}\r\n]+)?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*[^\]\r\n]+\]\])[ \t]*\r?\n?/gm,
     ''
   );
   return stripped.replace(/\n{3,}$/, '\n');
@@ -204,11 +205,22 @@ function defaultReadOnlyMeta(agentId) {
   };
 }
 
-function createAgentSoulV8Router(options = {}) {
+function pickEnv(env, suffix) {
+  const tgKey = `TIMEGRAIN_${suffix}`;
+  if (env && env[tgKey] !== undefined) return env[tgKey];
+  const oldKey = `AGENTSOUL_${suffix}`;
+  if (env && env[oldKey] !== undefined) return env[oldKey];
+  return undefined;
+}
+
+function createTimeGrainRouter(options = {}) {
   const router = express.Router();
+  const subRouter = express.Router();
   const pluginRoot = options.pluginRoot || path.resolve(__dirname, '..');
   const projectRoot = options.projectRoot || path.resolve(pluginRoot, '..', '..');
-  const defaultDbPath = path.join(pluginRoot, 'data', 'agentsoul.sqlite');
+  const tgDbPath = path.join(pluginRoot, 'data', 'timegrain.sqlite');
+  const legacyDbPath = path.join(pluginRoot, 'data', 'agentsoul.sqlite');
+  const defaultDbPath = fs.existsSync(tgDbPath) ? tgDbPath : (fs.existsSync(legacyDbPath) ? legacyDbPath : tgDbPath);
   const agentDir = options.agentDir || path.join(projectRoot, 'Agent');
   const configEnvPath = options.configEnvPath || path.join(pluginRoot, 'config.env');
   const dailyNoteRoot = options.dailyNoteDir || (
@@ -245,12 +257,14 @@ function createAgentSoulV8Router(options = {}) {
     const metabolismMod = require(path.join(pluginRoot, 'services', 'metabolism'));
     const reflectorMod = require(path.join(pluginRoot, 'services', 'reflector'));
     const leisureMod = require(path.join(pluginRoot, 'services', 'leisure'));
+    const schedulerMod = require(path.join(pluginRoot, 'services', 'scheduler'));
     const workDrawerMod = require(path.join(pluginRoot, 'store', 'work-drawer'));
-    return { coreAffect, coreContext, dbMod, metabolismMod, reflectorMod, leisureMod, workDrawerMod };
+    return { coreAffect, coreContext, dbMod, metabolismMod, reflectorMod, leisureMod, schedulerMod, workDrawerMod };
   }
 
   function resolveRuntime() {
     const active = (options.pluginInstance?.getStore?.() ? options.pluginInstance : null)
+      || options.pluginManager?.getServiceModule?.('TimeGrain')
       || options.pluginManager?.getServiceModule?.('AgentSoul');
     const liveStore = active?.getStore?.();
     if (liveStore) {
@@ -281,12 +295,17 @@ function createAgentSoulV8Router(options = {}) {
 
   function getConfiguredBudget() {
     const env = readEnvMap(configEnvPath);
-    const n = Number(env.AGENTSOUL_CONTEXT_BUDGET);
+    const n = Number(pickEnv(env, 'CONTEXT_BUDGET'));
     return Number.isFinite(n) && n >= 100 ? Math.min(4096, Math.round(n)) : 1100;
   }
 
   function decodeAgent(req) {
-    return decodeURIComponent(String(req.params.name || '').trim());
+    const name = decodeURIComponent(String(req.params.name || '').trim());
+    const { workDrawerMod } = loadDeps();
+    if (!workDrawerMod.isSafeAgentName(name)) {
+      throw new Error('成员名不合法');
+    }
+    return name;
   }
 
   function safeHandler(fn) {
@@ -299,12 +318,13 @@ function createAgentSoulV8Router(options = {}) {
     };
   }
 
-  router.get('/agent-soul-v8/overview', safeHandler(async (_req, res) => {
+  subRouter.get('/overview', safeHandler(async (_req, res) => {
     const { store, live, plugin } = resolveRuntime();
-    const { coreAffect, leisureMod } = loadDeps();
+    const { coreAffect, leisureMod, schedulerMod } = loadDeps();
+    const { finiteNum } = schedulerMod;
     const now = Date.now();
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(env.AGENTSOUL_ENABLED_AGENTS);
+    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
     const scannedSlots = scanAgentSlots(agentDir);
     const slottedAgents = scannedSlots
       .filter((e) => e.hasSlot)
@@ -365,22 +385,32 @@ function createAgentSoulV8Router(options = {}) {
           store,
           pluginManager: options.pluginManager || null,
           config: {
-            enabled: String(env.AGENTSOUL_LEISURE_ENABLED || 'false').toLowerCase() === 'true',
-            floorEnabled: String(env.AGENTSOUL_LEISURE_FLOOR_ENABLED || 'true').toLowerCase() !== 'false',
-            floorHours: Number(env.AGENTSOUL_LEISURE_FLOOR_HOURS) || 48,
-            maxDailyGlobal: Number(env.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT) || 2,
-            targetAgents: parseList(env.AGENTSOUL_ENABLED_AGENTS)
+            enabled: String(pickEnv(env, 'LEISURE_ENABLED') || 'false').toLowerCase() === 'true',
+            floorEnabled: String(pickEnv(env, 'LEISURE_FLOOR_ENABLED') || 'true').toLowerCase() !== 'false',
+            floorHours: finiteNum(pickEnv(env, 'LEISURE_FLOOR_HOURS'), 48, { min: 6, max: 336 }),
+            wakeCooldownHours: finiteNum(pickEnv(env, 'LEISURE_COOLDOWN_HOURS'), 24, { min: 1, max: 168 }),
+            maxDailyGlobal: Math.round(finiteNum(pickEnv(env, 'LEISURE_DAILY_GLOBAL_LIMIT'), 2, { min: 0, max: 20 })),
+            busyChatMinutes: Math.round(finiteNum(pickEnv(env, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
+            targetAgents: parseList(pickEnv(env, 'ENABLED_AGENTS'))
           }
         }).getStatus(null, now);
+    const proactiveStatus = scheduler?.getStatus ? scheduler.getStatus(null, now) : {
+      enabled: Boolean(scheduler?.config?.enabled),
+      maxDailyGlobal: Math.round(finiteNum(pickEnv(env, 'DAILY_GLOBAL_LIMIT'), 3, { min: 0, max: 50 })),
+      usedToday: store.countGlobalProactiveToday(now),
+      timerRunning: false,
+      lastTickStatus: 'offline'
+    };
 
     return res.json({
       status: 'success',
-      version: '8.0.0',
+      version: '1.0.0',
       live,
       contextBudget: inspectData?.config?.budget || getConfiguredBudget(),
       globalProactiveToday: store.countGlobalProactiveToday(now),
-      maxGlobalDailyProactive: scheduler ? scheduler.config.maxDailyGlobal : 3,
+      maxGlobalDailyProactive: scheduler ? scheduler.config.maxDailyGlobal : proactiveStatus.maxDailyGlobal,
       proactiveEnabled: Boolean(scheduler?.config?.enabled),
+      proactiveStatus,
       reflector: reflector ? reflector.getStatus(null) : { enabled: false, model: '未配置', running: false },
       leisure: leisureStatus,
       recentSkips: inspectData?.recentSkips || [],
@@ -389,10 +419,11 @@ function createAgentSoulV8Router(options = {}) {
     });
   }));
 
-  router.get('/agent-soul-v8/agent/:name', safeHandler(async (req, res) => {
+  subRouter.get('/agent/:name', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, live, plugin } = resolveRuntime();
-    const { coreAffect, reflectorMod, leisureMod } = loadDeps();
+    const { coreAffect, reflectorMod, leisureMod, schedulerMod } = loadDeps();
+    const { finiteNum } = schedulerMod;
     const now = Date.now();
     const meta = store.getMeta(agentId) || defaultReadOnlyMeta(agentId);
     const allAffects = store.listAffects(agentId, { includeResolved: true });
@@ -402,6 +433,7 @@ function createAgentSoulV8Router(options = {}) {
       ? liveReflector.getStatus(agentId)
       : reflectorMod.createReflector({ store, config: { enabled: false } }).getStatus(agentId);
     const liveLeisure = plugin?.getLeisure?.();
+    const liveScheduler = plugin?.getScheduler?.();
     const env = readEnvMap(configEnvPath);
     const leisureStatus = liveLeisure
       ? liveLeisure.getStatus(agentId, now)
@@ -409,14 +441,16 @@ function createAgentSoulV8Router(options = {}) {
           store,
           pluginManager: options.pluginManager || null,
           config: {
-            enabled: String(env.AGENTSOUL_LEISURE_ENABLED || 'false').toLowerCase() === 'true',
-            floorEnabled: String(env.AGENTSOUL_LEISURE_FLOOR_ENABLED || 'true').toLowerCase() !== 'false',
-            floorHours: Number(env.AGENTSOUL_LEISURE_FLOOR_HOURS) || 48,
-            wakeCooldownHours: Number(env.AGENTSOUL_LEISURE_COOLDOWN_HOURS) || 24,
-            maxDailyGlobal: Number(env.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT) || 2,
-            shareEnabled: String(env.AGENTSOUL_LEISURE_SHARE_ENABLED || 'false').toLowerCase() === 'true'
+            enabled: String(pickEnv(env, 'LEISURE_ENABLED') || 'false').toLowerCase() === 'true',
+            floorEnabled: String(pickEnv(env, 'LEISURE_FLOOR_ENABLED') || 'true').toLowerCase() !== 'false',
+            floorHours: finiteNum(pickEnv(env, 'LEISURE_FLOOR_HOURS'), 48, { min: 6, max: 336 }),
+            wakeCooldownHours: finiteNum(pickEnv(env, 'LEISURE_COOLDOWN_HOURS'), 24, { min: 1, max: 168 }),
+            maxDailyGlobal: Math.round(finiteNum(pickEnv(env, 'LEISURE_DAILY_GLOBAL_LIMIT'), 2, { min: 0, max: 20 })),
+            busyChatMinutes: Math.round(finiteNum(pickEnv(env, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
+            shareEnabled: String(pickEnv(env, 'LEISURE_SHARE_ENABLED') || 'false').toLowerCase() === 'true'
           }
         }).getStatus(agentId, now);
+    const proactiveStatus = liveScheduler?.getStatus ? liveScheduler.getStatus(agentId, now) : null;
 
     return res.json({
       status: 'success',
@@ -436,6 +470,7 @@ function createAgentSoulV8Router(options = {}) {
       },
       reflector: reflectorStatus,
       leisure: leisureStatus,
+      proactiveStatus,
       leisureLogs: store.listLeisureLogs(agentId, 20),
       pendingContinuations: store.listPendingContinuations(agentId),
       multimodal: coreAffect.getMultimodalMoodSnapshot(allAffects, now),
@@ -446,7 +481,29 @@ function createAgentSoulV8Router(options = {}) {
         astrolabe: coreAffect.buildAstrolabeNodes(allAffects, now, 6),
         raw: allAffects.slice(0, 40)
       },
-      facts: store.listFacts(agentId, { includeInactive: true, now }),
+      facts: (() => {
+        const cogMod = require(path.join(pluginRoot, 'core', 'cognition-view'));
+        const { dbMod } = loadDeps();
+        const rawFacts = store.listFacts(agentId, { includeInactive: true, now });
+        const groupCounts = new Map();
+        for (const f of rawFacts) {
+          if (f.status === 'active' && f.valid_until === null && f.category === 'preference' && !dbMod.isSingletonPreferenceKey(f.key, f.value)) {
+            const gk = `${f.key}::${f.scope}`;
+            groupCounts.set(gk, (groupCounts.get(gk) || 0) + 1);
+          }
+        }
+        return rawFacts.map((f) => {
+          const view = cogMod.buildFactRetrievalView(f);
+          const isGroupable = f.status === 'active' && f.valid_until === null && f.category === 'preference' && !dbMod.isSingletonPreferenceKey(f.key, f.value);
+          return {
+            ...f,
+            topicGroup: view.topicGroup,
+            domainLabel: view.domainLabel || '',
+            isOperationalLog: Boolean(view.isOperationalLog),
+            siblingCount: isGroupable ? (groupCounts.get(`${f.key}::${f.scope}`) || 0) : 0
+          };
+        });
+      })(),
       threads: store.listThreads(agentId, { statuses: ['open', 'deferred', 'resolved', 'no_follow_up', 'dismissed'], now }),
       pills: store.listPendingPills(agentId),
       experiences: store.listExperiences(agentId, { statuses: ['active', 'trial', 'retired'] }),
@@ -461,15 +518,16 @@ function createAgentSoulV8Router(options = {}) {
     });
   }));
 
-  router.get('/agent-soul-v8/context/:name', safeHandler(async (req, res) => {
+  subRouter.get('/context/:name', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const scene = req.query.scene === 'technical' ? 'technical' : 'casual';
     const { store, plugin } = resolveRuntime();
+    const recallDiagnostics = plugin?.getRecallDiagnostics ? plugin.getRecallDiagnostics(agentId, { limit: 5 }) : [];
     if (plugin?.renderPreview) {
       const budget = plugin.inspect?.()?.config?.budget || getConfiguredBudget();
-      return res.json({ status: 'success', budget, ...plugin.renderPreview(agentId, scene) });
+      return res.json({ status: 'success', budget, recallDiagnostics, ...plugin.renderPreview(agentId, scene) });
     }
-    const { coreContext } = loadDeps();
+    const { coreContext, dbMod } = loadDeps();
     const now = Date.now();
     const meta = store.getMeta(agentId) || defaultReadOnlyMeta(agentId);
     const paused = meta.paused === 1;
@@ -486,35 +544,134 @@ function createAgentSoulV8Router(options = {}) {
       interests: paused ? [] : store.listInterests(agentId, { statuses: ['active'] }),
       paused,
       now,
-      budget
+      budget,
+      isSingletonPreferenceKey: dbMod.isSingletonPreferenceKey
     });
     return res.json({
       status: 'success',
       text: rendered.text,
       scene: rendered.scene,
       charCount: Array.from(rendered.text).length,
-      budget
+      renderedFactCount: rendered.renderedFactCount,
+      coveredFactCount: rendered.coveredFactCount,
+      budget,
+      recallDiagnostics
+    });
+  }));
+
+  subRouter.get('/agent/:name/recall-diagnostics', safeHandler(async (req, res) => {
+    const agentId = decodeAgent(req);
+    const limit = Math.max(1, Math.min(20, Math.floor(Number(req.query?.limit) || 10)));
+    const { plugin } = resolveRuntime();
+    const items = plugin?.getRecallDiagnostics ? plugin.getRecallDiagnostics(agentId, { limit }) : [];
+    return res.json({ status: 'success', live: Boolean(plugin?.getRecallDiagnostics), items });
+  }));
+
+  subRouter.post('/context/:name/diagnose', safeHandler(async (req, res) => {
+    const agentId = decodeAgent(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const queryText = String(body.queryText || '').replace(/\0/g, '').trim().slice(0, 2000);
+    const rawScene = String(body.scene || '').replace(/\0/g, '').trim();
+    const scene = rawScene === 'technical' || rawScene === 'casual' ? rawScene : '';
+    const systemText = String(body.systemText || '').replace(/\0/g, '').slice(0, 8000);
+    const { store, plugin } = resolveRuntime();
+
+    if (plugin?.diagnoseRecall) {
+      const diag = await plugin.diagnoseRecall(agentId, {
+        queryText,
+        scene,
+        systemText,
+        allowSemanticSystemConflict: false
+      });
+      return res.json(diag);
+    }
+
+    // Offline read-only fallback (lexical only, zero DB writes)
+    const { coreContext, dbMod } = loadDeps();
+    const cogMod = require(path.join(pluginRoot, 'core', 'cognition-view'));
+    const memMod = require(path.join(pluginRoot, 'services', 'memory-bridge'));
+    const now = Date.now();
+    const meta = store.getMeta(agentId) || defaultReadOnlyMeta(agentId);
+    const paused = meta.paused === 1;
+    const cleanup = cogMod.inspectQueryCleanup(queryText);
+    const resolvedScene = scene || coreContext.detectScene(cleanup.searchQuery || queryText);
+    const budget = getConfiguredBudget();
+    const facts = paused ? [] : store.getActiveFactsForScene(agentId, resolvedScene, now);
+    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId);
+    const closedThreads = paused ? [] : store.listThreads(agentId, { statuses: ['resolved', 'no_follow_up'], now });
+    const ragContext = paused ? null : cogMod.extractRecalledDiaryContext(systemText);
+    const bridge = memMod.createMemoryBridge(null);
+    const staleConflicts = paused || !systemText ? [] : bridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads);
+    const rendered = coreContext.renderSoulContext({
+      scene: resolvedScene,
+      pills: paused ? [] : store.listPendingPills(agentId),
+      affects: paused ? [] : store.listAffects(agentId, { includeResolved: true }),
+      threads: paused ? [] : store.listThreads(agentId, { statuses: ['open'], now }),
+      milestones: paused ? [] : store.getUpcomingMilestones(agentId, now),
+      familyPulse: paused ? [] : store.listFamilyPulse(agentId, now, 2),
+      facts,
+      staleConflicts,
+      experiences: paused ? [] : store.listExperiences(agentId, { statuses: ['active', 'trial'] }),
+      interests: paused ? [] : store.listInterests(agentId, { statuses: ['active'] }),
+      paused,
+      now,
+      budget,
+      queryText: cleanup.searchQuery,
+      ragContext,
+      isSingletonPreferenceKey: dbMod.isSingletonPreferenceKey
+    });
+    return res.json({
+      status: 'success',
+      readOnly: true,
+      scene: rendered.scene,
+      budget,
+      usedChars: rendered.usedChars,
+      charCount: Array.from(rendered.text).length,
+      text: rendered.text,
+      includedKeys: rendered.includedKeys,
+      queryCleanup: {
+        rawLength: cleanup.rawLength,
+        cleanLength: cleanup.cleanLength,
+        strippedWrappers: cleanup.strippedWrappers,
+        searchQuery: cleanup.searchQuery
+      },
+      vectorPrep: { mode: 'no_bridge', elapsedMs: 0, queryVectorReady: false, queryVectorSource: 'none', totalCandidates: facts.length, cachedBefore: 0, readyAfter: 0, warmedCount: 0, batchesIssued: 0 },
+      ragCollaboration: {
+        hasExplicitRagBlocks: ragContext?.hasExplicitRagBlocks || false,
+        ragBlockCount: ragContext?.ragBlockCount || 0,
+        ragTopicGroups: ragContext ? Array.from(ragContext.ragTopicGroups || []) : []
+      },
+      renderedFactCount: rendered.renderedFactCount,
+      coveredFactCount: rendered.coveredFactCount,
+      coveredFactIds: rendered.coveredFactIds,
+      conflictCount: staleConflicts.length,
+      trace: rendered.factDiagnostics?.trace || []
     });
   }));
 
   // Candidates & Onboarding
-  router.get('/agent-soul-v8/candidates', safeHandler(async (_req, res) => {
+  subRouter.get('/candidates', safeHandler(async (_req, res) => {
     const { store } = resolveRuntime();
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(env.AGENTSOUL_ENABLED_AGENTS);
+    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
     const dbAgentsSet = new Set(store.listAgents().map((a) => a.agent_id));
     const candidates = listCandidateAgents(agentDir, enabledList, dbAgentsSet, { dailyNoteRoot, oneRingDataDir });
     return res.json({ status: 'success', enabledAgents: enabledList, candidates });
   }));
 
-  router.post('/agent-soul-v8/onboard', safeHandler(async (req, res) => {
+  subRouter.post('/onboard', safeHandler(async (req, res) => {
     const rawName = String(req.body?.agentName || '').trim();
-    if (!rawName || /[\\/\r\n\0]/.test(rawName)) {
+    const { workDrawerMod } = loadDeps();
+    if (!workDrawerMod.isSafeAgentName(rawName)) {
       return res.status(400).json({ status: 'error', error: '成员名不合法' });
     }
     const insertSlot = req.body?.insertSlot !== false;
     const { store, plugin } = resolveRuntime();
-    const agentFile = path.join(agentDir, `${rawName}.txt`);
+    const resolvedDir = path.resolve(agentDir);
+    const agentFile = path.resolve(resolvedDir, `${rawName}.txt`);
+    if (!agentFile.startsWith(resolvedDir + path.sep)) {
+      return res.status(400).json({ status: 'error', error: '成员路径越界' });
+    }
     if (!fs.existsSync(agentFile)) {
       return res.status(404).json({ status: 'error', error: `未找到成员人设文件：${rawName}.txt` });
     }
@@ -524,20 +681,20 @@ function createAgentSoulV8Router(options = {}) {
       const content = fs.readFileSync(agentFile, 'utf8');
       if (!AGENTSOUL_SLOT_RE.test(content)) {
         const suffix = content.endsWith('\n') ? '' : '\n';
-        fs.writeFileSync(agentFile, `${content}${suffix}\n{{AgentSoul::${rawName}}}\n`, 'utf8');
+        fs.writeFileSync(agentFile, `${content}${suffix}\n{{TimeGrain::${rawName}}}\n`, 'utf8');
         slotInserted = true;
         invalidateAgentSlotCache(agentDir);
       }
     }
 
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(env.AGENTSOUL_ENABLED_AGENTS);
+    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
     let enabledUpdated = false;
     if (enabledList.length > 0 && !enabledList.includes(rawName)) {
       enabledList.push(rawName);
-      updateEnvFile(configEnvPath, { AGENTSOUL_ENABLED_AGENTS: enabledList.join(',') });
+      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: enabledList.join(',') });
       enabledUpdated = true;
-      plugin?.updateRuntimeConfig?.({ AGENTSOUL_ENABLED_AGENTS: enabledList.join(',') });
+      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: enabledList.join(',') });
     } else if (enabledList.length === 0) {
       enabledUpdated = false;
     }
@@ -552,14 +709,19 @@ function createAgentSoulV8Router(options = {}) {
     });
   }));
 
-  router.post('/agent-soul-v8/offboard', safeHandler(async (req, res) => {
+  subRouter.post('/offboard', safeHandler(async (req, res) => {
     const rawName = String(req.body?.agentName || '').trim();
-    if (!rawName || /[\\/\r\n\0]/.test(rawName)) {
+    const { workDrawerMod } = loadDeps();
+    if (!workDrawerMod.isSafeAgentName(rawName)) {
       return res.status(400).json({ status: 'error', error: '成员名不合法' });
     }
     const removeSlot = req.body?.removeSlot !== false;
     const { plugin } = resolveRuntime();
-    const agentFile = path.join(agentDir, `${rawName}.txt`);
+    const resolvedDir = path.resolve(agentDir);
+    const agentFile = path.resolve(resolvedDir, `${rawName}.txt`);
+    if (!agentFile.startsWith(resolvedDir + path.sep)) {
+      return res.status(400).json({ status: 'error', error: '成员路径越界' });
+    }
     let slotRemoved = false;
     if (removeSlot && fs.existsSync(agentFile)) {
       const content = fs.readFileSync(agentFile, 'utf8');
@@ -574,14 +736,14 @@ function createAgentSoulV8Router(options = {}) {
     }
 
     const env = readEnvMap(configEnvPath);
-    const enabledList = parseList(env.AGENTSOUL_ENABLED_AGENTS);
+    const enabledList = parseList(pickEnv(env, 'ENABLED_AGENTS'));
     let enabledUpdated = false;
     let nextList = enabledList;
     if (enabledList.includes(rawName)) {
       nextList = enabledList.filter((x) => x !== rawName);
-      updateEnvFile(configEnvPath, { AGENTSOUL_ENABLED_AGENTS: nextList.join(',') });
+      updateEnvFile(configEnvPath, { TIMEGRAIN_ENABLED_AGENTS: nextList.join(',') });
       enabledUpdated = true;
-      plugin?.updateRuntimeConfig?.({ AGENTSOUL_ENABLED_AGENTS: nextList.join(',') });
+      plugin?.updateRuntimeConfig?.({ TIMEGRAIN_ENABLED_AGENTS: nextList.join(',') });
     }
 
     return res.json({
@@ -594,19 +756,22 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Global Config (safe config.env read/write + live reload)
-  router.get('/agent-soul-v8/config', safeHandler(async (_req, res) => {
+  subRouter.get('/config', safeHandler(async (_req, res) => {
     const env = readEnvMap(configEnvPath);
     const filtered = {};
     for (const key of EDITABLE_CONFIG_KEYS) {
-      filtered[key] = env[key] !== undefined ? env[key] : '';
+      const suffix = key.replace(/^TIMEGRAIN_/, '');
+      const val = pickEnv(env, suffix);
+      filtered[key] = val !== undefined ? val : '';
     }
     return res.json({ status: 'success', config: filtered });
   }));
 
-  router.post('/agent-soul-v8/config', safeHandler(async (req, res) => {
+  subRouter.post('/config', safeHandler(async (req, res) => {
     const incoming = req.body?.config && typeof req.body.config === 'object' ? req.body.config : req.body || {};
     const sanitized = {};
-    for (const [k, v] of Object.entries(incoming)) {
+    for (const [rawKey, v] of Object.entries(incoming)) {
+      const k = rawKey.startsWith('AGENTSOUL_') ? rawKey.replace(/^AGENTSOUL_/, 'TIMEGRAIN_') : rawKey;
       if (!EDITABLE_CONFIG_KEYS.has(k)) continue;
       sanitized[k] = String(v ?? '').replace(/[\r\n]/g, '').trim();
     }
@@ -618,13 +783,15 @@ function createAgentSoulV8Router(options = {}) {
     const liveConfig = plugin?.updateRuntimeConfig?.(sanitized) || null;
     const filtered = {};
     for (const key of EDITABLE_CONFIG_KEYS) {
-      filtered[key] = updatedEnv[key] !== undefined ? updatedEnv[key] : '';
+      const suffix = key.replace(/^TIMEGRAIN_/, '');
+      const val = pickEnv(updatedEnv, suffix);
+      filtered[key] = val !== undefined ? val : '';
     }
     return res.json({ status: 'success', config: filtered, liveApplied: Boolean(liveConfig) });
   }));
 
   // Leisure endpoints
-  router.post('/agent-soul-v8/agent/:name/leisure/run', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/leisure/run', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const dryRun = Boolean(req.body?.dryRun);
     const force = req.body?.force !== false;
@@ -666,7 +833,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ ...report, resultStatus: report.status, status: 'success' });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/leisure/continuation/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/leisure/continuation/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const id = req.params.id === 'all' ? null : req.params.id;
@@ -675,7 +842,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Affects
-  router.post('/agent-soul-v8/agent/:name/affect', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/affect', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.addAffect({
@@ -689,7 +856,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', affect: row });
   }));
 
-  router.patch('/agent-soul-v8/agent/:name/affect/:id', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/affect/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const mode = req.body?.action === 'reappraise' ? 'reappraised' : 'resolved';
@@ -699,15 +866,34 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Facts (owner UI defaults to userConfirmed = true)
-  router.post('/agent-soul-v8/agent/:name/fact', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/fact', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
+    const rawScope = String(req.body?.scope ?? 'global').trim() || 'global';
+    if (!['global', 'casual', 'technical'].includes(rawScope)) {
+      throw new Error('场景仅支持 global / casual / technical');
+    }
+    const rawMode = String(req.body?.mode ?? 'auto').trim() || 'auto';
+    if (!['auto', 'append', 'replace'].includes(rawMode)) {
+      throw new Error('写入模式仅支持 auto / append / replace');
+    }
+    let validUntil = null;
+    const rawTempHours = req.body?.temporaryHours;
+    if (rawTempHours !== undefined && rawTempHours !== null && String(rawTempHours).trim() !== '') {
+      const hours = Number(rawTempHours);
+      if (!Number.isFinite(hours) || hours < 0.25 || hours > 8760) {
+        throw new Error('临时有效时长须在 0.25～8760 小时之间');
+      }
+      validUntil = Date.now() + Math.round(hours * 3600000);
+    }
     const result = store.setFact({
       agentId,
       category: req.body?.category || 'fact',
       key: req.body?.key,
       value: req.body?.value,
-      scope: req.body?.scope || 'global',
+      scope: rawScope,
+      mode: rawMode,
+      validUntil,
       source: 'admin_panel',
       isProtected: Boolean(req.body?.protected),
       userConfirmed: true
@@ -715,7 +901,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', ...result });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/fact/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/fact/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const mode = req.query.hard === 'true' ? 'hard' : 'revoke';
@@ -728,7 +914,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Threads
-  router.post('/agent-soul-v8/agent/:name/thread', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/thread', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.openThread({
@@ -741,7 +927,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', thread: row });
   }));
 
-  router.patch('/agent-soul-v8/agent/:name/thread/:id', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/thread/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     if (req.body?.status) {
@@ -754,7 +940,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', thread: row });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/thread/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/thread/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const ok = store.deleteRecord(agentId, 'threads', req.params.id);
@@ -762,14 +948,14 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Pills
-  router.post('/agent-soul-v8/agent/:name/pill', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/pill', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.addPill(agentId, req.body?.text, 'user');
     return res.json({ status: 'success', pill: row });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/pill/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/pill/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const ok = store.deleteRecord(agentId, 'pills', req.params.id);
@@ -777,7 +963,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Experiences
-  router.post('/agent-soul-v8/agent/:name/experience', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/experience', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.addExperience({
@@ -791,18 +977,42 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', experience: row });
   }));
 
-  router.patch('/agent-soul-v8/agent/:name/experience/:id', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/experience/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const action = req.body?.action;
-    const row = action === 'retire'
-      ? store.retireExperience(agentId, req.params.id, req.body?.note || '管理端撤回')
-      : store.promoteExperience(agentId, req.params.id, req.body?.note || '管理端升格');
+    let row = null;
+    if (action === 'retire') {
+      row = store.retireExperience(agentId, req.params.id, req.body?.note || '管理端撤回');
+    } else if (action === 'restore') {
+      row = store.restoreExperience(agentId, req.params.id, req.body?.note || '管理端恢复历史经验');
+    } else {
+      row = store.promoteExperience(agentId, req.params.id, req.body?.note || '管理端升格');
+    }
     if (!row) return res.status(404).json({ status: 'error', error: '经验不存在' });
     return res.json({ status: 'success', experience: row });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/experience/:id', safeHandler(async (req, res) => {
+  subRouter.get('/agent/:name/experiences/audit-preview', safeHandler(async (req, res) => {
+    const agentId = decodeAgent(req);
+    const { store } = resolveRuntime();
+    const { metabolismMod } = loadDeps();
+    const preview = metabolismMod.previewExperienceAudit(store, agentId);
+    return res.json({ status: 'success', ...preview });
+  }));
+
+  subRouter.post('/agent/:name/experiences/audit-apply', safeHandler(async (req, res) => {
+    const agentId = decodeAgent(req);
+    const { store } = resolveRuntime();
+    const { metabolismMod } = loadDeps();
+    const result = metabolismMod.applyExperienceAuditAction(store, agentId, req.body || {});
+    if (result.status !== 'applied') {
+      return res.status(400).json({ status: 'error', ...result });
+    }
+    return res.json({ status: 'success', ...result });
+  }));
+
+  subRouter.delete('/agent/:name/experience/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const ok = store.deleteRecord(agentId, 'experiences', req.params.id);
@@ -810,7 +1020,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Interests & Works
-  router.post('/agent-soul-v8/agent/:name/interest', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/interest', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const result = store.addInterest({
@@ -824,7 +1034,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: result.status === 'created' ? 'success' : 'error', ...result });
   }));
 
-  router.patch('/agent-soul-v8/agent/:name/interest/:id', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/interest/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const result = store.updateInterest(agentId, req.params.id, req.body || {});
@@ -832,7 +1042,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', ...result });
   }));
 
-  router.post('/agent-soul-v8/agent/:name/work', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/work', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, plugin } = resolveRuntime();
     const { workDrawerMod } = loadDeps();
@@ -848,7 +1058,7 @@ function createAgentSoulV8Router(options = {}) {
         content: contentText
       });
       artifactPath = saved.fullPath;
-      verified = true;
+      verified = typeof req.body?.verified === 'boolean' ? req.body.verified : undefined;
     }
     const row = store.addWork({
       agentId,
@@ -866,28 +1076,33 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', work: row });
   }));
 
-  router.patch('/agent-soul-v8/agent/:name/work/:id', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/work/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, plugin } = resolveRuntime();
     const { workDrawerMod } = loadDeps();
     const worksRoot = plugin?.getWorksRoot?.() || options.worksDir || path.join(pluginRoot, 'data', 'works');
     const updates = { ...(req.body || {}) };
     if (updates.fileName) {
+      const prevWork = store.listWorks(agentId, { includeWithdrawn: true }).find((w) => w.id === req.params.id) || null;
+      const existingDrawerContent = (updates.contentText === undefined && prevWork?.artifact_path)
+        ? workDrawerMod.readWorkDrawerFile({ worksRoot, agentId, targetPath: prevWork.artifact_path })?.content
+        : undefined;
+      const fileBody = updates.contentText ?? existingDrawerContent ?? prevWork?.content_text ?? '';
       const saved = workDrawerMod.writeWorkDrawerFile({
         worksRoot,
         agentId,
         fileName: updates.fileName,
-        content: updates.contentText || ''
+        content: fileBody
       });
       updates.artifactPath = saved.fullPath;
-      updates.verified = true;
+      updates.verified = typeof updates.verified === 'boolean' ? updates.verified : undefined;
     }
     const row = store.updateWork(agentId, req.params.id, updates);
     if (!row) return res.status(404).json({ status: 'error', error: '作品不存在' });
     return res.json({ status: 'success', work: row });
   }));
 
-  router.get('/agent-soul-v8/agent/:name/work/:id/content', safeHandler(async (req, res) => {
+  subRouter.get('/agent/:name/work/:id/content', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, plugin } = resolveRuntime();
     const { workDrawerMod } = loadDeps();
@@ -905,7 +1120,7 @@ function createAgentSoulV8Router(options = {}) {
     });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/work/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/work/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.withdrawWork(agentId, req.params.id);
@@ -914,7 +1129,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Milestones
-  router.post('/agent-soul-v8/agent/:name/milestone', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/milestone', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const row = store.addMilestone({
@@ -928,7 +1143,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', milestone: row });
   }));
 
-  router.delete('/agent-soul-v8/agent/:name/milestone/:id', safeHandler(async (req, res) => {
+  subRouter.delete('/agent/:name/milestone/:id', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const ok = store.deleteMilestone(agentId, req.params.id);
@@ -936,7 +1151,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Metabolism
-  router.post('/agent-soul-v8/agent/:name/metabolism/run', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/metabolism/run', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const { metabolismMod } = loadDeps();
@@ -946,7 +1161,7 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', ...report });
   }));
 
-  router.post('/agent-soul-v8/agent/:name/metabolism/:id/:decision', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/metabolism/:id/:decision', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store } = resolveRuntime();
     const { metabolismMod } = loadDeps();
@@ -955,7 +1170,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Reflector (idle & diary memory consolidation)
-  router.post('/agent-soul-v8/agent/:name/reflect', safeHandler(async (req, res) => {
+  subRouter.post('/agent/:name/reflect', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, plugin } = resolveRuntime();
     const { reflectorMod } = loadDeps();
@@ -984,7 +1199,7 @@ function createAgentSoulV8Router(options = {}) {
   }));
 
   // Settings
-  router.patch('/agent-soul-v8/agent/:name/settings', safeHandler(async (req, res) => {
+  subRouter.patch('/agent/:name/settings', safeHandler(async (req, res) => {
     const agentId = decodeAgent(req);
     const { store, plugin } = resolveRuntime();
     if (typeof req.body?.paused === 'boolean') {
@@ -1009,7 +1224,19 @@ function createAgentSoulV8Router(options = {}) {
     return res.json({ status: 'success', meta });
   }));
 
+  for (const layer of subRouter.stack) {
+    if (!layer.route) continue;
+    const methods = Object.keys(layer.route.methods).filter((m) => layer.route.methods[m]);
+    const handlers = layer.route.stack.map((s) => s.handle);
+    for (const prefix of ['/time-grain', '/agent-soul-v8']) {
+      for (const m of methods) {
+        router[m](`${prefix}${layer.route.path}`, ...handlers);
+      }
+    }
+  }
   return router;
 }
 
-module.exports = createAgentSoulV8Router;
+createTimeGrainRouter.createTimeGrainRouter = createTimeGrainRouter;
+createTimeGrainRouter.createAgentSoulV8Router = createTimeGrainRouter;
+module.exports = createTimeGrainRouter;

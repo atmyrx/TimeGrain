@@ -2,15 +2,22 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import UiButton from "@/components/ui/UiButton.vue";
+import TimeGrainPagination from "@/features/timeGrain/TimeGrainPagination.vue";
 import {
-  agentSoulV8Api,
+  timeGrainApi,
   type AgentDetailResponse,
   type CandidateAgentItem,
+  type ExperienceAuditCleanupCandidate,
+  type ExperienceAuditConsolidationGroup,
+  type ExperienceAuditPreviewResponse,
   type LeisureRunResponse,
   type OverviewResponse,
+  type RecallDiagnoseResponse,
+  type RecallDiagnosticSummary,
   type ReflectRunResponse,
+  type SoulFactRow,
   type SoulWorkRow,
-} from "@/api/agentSoulV8";
+} from "@/api/timeGrain";
 
 type TabId =
   | "mood"
@@ -76,6 +83,21 @@ const WORK_STAGE_LABELS: Record<string, string> = {
   idea: "构想",
   draft: "草稿",
   completed: "完稿",
+};
+
+const LEISURE_WAIT_LABELS: Record<string, string> = {
+  ready: "已满足时间资格",
+  baseline_initialized: "已建初始计时基准（尚未唤醒）",
+  active_recently: "近期已有自主活动，无需保底",
+  wake_cooldown: "唤醒冷却休息中",
+  busy_chat: "正在对话避让中",
+  quiet_hours: "安静时段休息中",
+  global_daily_cap: "今日自动配额已满",
+  floor_disabled: "保底唤醒已关闭",
+  reflector_busy: "闲时反刍整理中",
+  paused: "已暂停",
+  disabled: "未启用",
+  agent_not_enabled: "不在白名单中",
 };
 
 const SKIP_REASON_LABELS: Record<string, string> = {
@@ -160,6 +182,11 @@ const factsSummary = computed(() => {
   const relPct = active.length > 0 ? Number(((relationshipCount / total) * 100).toFixed(1)) : 0;
   const protectedCount = active.filter((f) => f.protected === 1).length;
   const protectedPct = active.length > 0 ? Math.round((protectedCount / total) * 100) : 0;
+  const tempCount = active.filter((f) => f.valid_until !== null).length;
+  const opsCount = active.filter((f) => Boolean(f.isOperationalLog) || f.scope === "technical").length;
+  const personalActiveCount = Math.max(0, active.length - opsCount);
+  const personalPrefCount = active.filter((f) => f.category === "preference" && !f.isOperationalLog && f.scope !== "technical").length;
+  const personalFactCount = active.filter((f) => (f.category === "fact" || f.category === "relationship" || f.category === "core_identity") && !f.isOperationalLog && f.scope !== "technical").length;
   return {
     activeCount: active.length,
     protectedCount,
@@ -168,6 +195,11 @@ const factsSummary = computed(() => {
     factCount,
     relationshipCount,
     otherCount,
+    tempCount,
+    opsCount,
+    personalActiveCount,
+    personalPrefCount,
+    personalFactCount,
     prefPct,
     factPct,
     relPct,
@@ -501,8 +533,57 @@ const notice = ref("");
 const errorText = ref("");
 
 const factSearch = ref("");
+const factFilter = ref<"all" | "preference" | "fact" | "temp" | "ops">("all");
 const showInactiveFacts = ref(false);
+const threadFilter = ref<"all" | "open" | "closed">("all");
+const expFilter = ref<"active" | "trial" | "all" | "retired">("all");
+const auditPreview = ref<ExperienceAuditPreviewResponse | null>(null);
+const auditLoading = ref(false);
 const workFilter = ref<"all" | "original" | "collection" | "wip">("all");
+
+type PagerKey =
+  | "facts"
+  | "threads"
+  | "milestones"
+  | "experiences"
+  | "auditCleanup"
+  | "auditGroups"
+  | "works"
+  | "leisureLogs"
+  | "proposals"
+  | "reflectionLogs"
+  | "diagTrace"
+  | "injectionLogs";
+
+const pagers = reactive<Record<PagerKey, { page: number; pageSize: number }>>({
+  facts: { page: 1, pageSize: 10 },
+  threads: { page: 1, pageSize: 8 },
+  milestones: { page: 1, pageSize: 8 },
+  experiences: { page: 1, pageSize: 10 },
+  auditCleanup: { page: 1, pageSize: 6 },
+  auditGroups: { page: 1, pageSize: 6 },
+  works: { page: 1, pageSize: 8 },
+  leisureLogs: { page: 1, pageSize: 8 },
+  proposals: { page: 1, pageSize: 8 },
+  reflectionLogs: { page: 1, pageSize: 6 },
+  diagTrace: { page: 1, pageSize: 10 },
+  injectionLogs: { page: 1, pageSize: 8 },
+});
+
+function slicePage<T>(items: T[], key: PagerKey): T[] {
+  const pager = pagers[key];
+  const size = Math.max(1, pager.pageSize);
+  const totalPages = Math.max(1, Math.ceil(items.length / size));
+  const safePage = Math.min(Math.max(1, pager.page), totalPages);
+  const start = (safePage - 1) * size;
+  return items.slice(start, start + size);
+}
+
+function resetAllPages() {
+  for (const key of Object.keys(pagers) as PagerKey[]) {
+    pagers[key].page = 1;
+  }
+}
 const editingWorkId = ref<string | null>(null);
 const workEdit = reactive({
   title: "",
@@ -519,6 +600,11 @@ const previewScene = ref<"casual" | "technical">("casual");
 const previewText = ref("");
 const previewChars = ref(0);
 const previewBudget = ref(1100);
+const diagQueryText = ref("");
+const diagScene = ref<"" | "casual" | "technical">("");
+const diagLoading = ref(false);
+const diagResult = shallowRef<RecallDiagnoseResponse | null>(null);
+const recentDiagnostics = shallowRef<RecallDiagnosticSummary[]>([]);
 
 const leisureDryRunDialog = ref(false);
 const leisureDryRunResult = shallowRef<LeisureRunResponse | null>(null);
@@ -540,7 +626,7 @@ const globalConfig = reactive<Record<string, string>>({});
 const configLoaded = ref(false);
 const globalDrawerOpen = ref(false);
 
-const HIDDEN_CANDIDATES_KEY = "agentsoul_v8_hidden_candidates";
+const HIDDEN_CANDIDATES_KEY = "timegrain_v1_hidden_candidates";
 const SYSTEM_HELPER_NAME_RE = /^(?:Dream.+|MemoMaster)$/i;
 const OFFICIAL_PRESET_NAMES = new Set([
   "Aemeath", "DeepSeekOfficial", "Hornet", "Kerr",
@@ -549,7 +635,7 @@ const OFFICIAL_PRESET_NAMES = new Set([
 
 function loadHiddenCandidates(): string[] {
   try {
-    const raw = localStorage.getItem(HIDDEN_CANDIDATES_KEY);
+    const raw = localStorage.getItem(HIDDEN_CANDIDATES_KEY) || localStorage.getItem("agentsoul_v8_hidden_candidates");
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
@@ -570,7 +656,7 @@ function saveHiddenCandidates(list: string[]) {
 }
 
 const enabledWhitelistList = computed(() =>
-  String(globalConfig.AGENTSOUL_ENABLED_AGENTS || "")
+  String(globalConfig.TIMEGRAIN_ENABLED_AGENTS || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean),
@@ -630,7 +716,15 @@ const tieredCandidates = computed(() => {
 });
 
 const affectForm = reactive({ mood: "", reason: "", intensity: 0.6 });
-const factForm = reactive({ category: "preference", key: "", value: "", scope: "global", protected: false });
+const factForm = reactive({
+  category: "preference",
+  key: "",
+  value: "",
+  scope: "global",
+  mode: "auto" as "auto" | "append" | "replace",
+  temporaryHours: "",
+  protected: false,
+});
 const threadForm = reactive({ title: "", summary: "", kind: "follow_up", followUpAfterHours: "" });
 const milestoneForm = reactive({ title: "", eventDate: "", note: "", annual: false, remindBeforeDays: 3 });
 const pillForm = reactive({ text: "" });
@@ -659,9 +753,34 @@ const filteredFacts = computed(() => {
   const q = factSearch.value.trim().toLowerCase();
   return rows.filter((f) => {
     if (!showInactiveFacts.value && f.status !== "active") return false;
+    const isOps = Boolean(f.isOperationalLog) || f.scope === "technical";
+    if (factFilter.value === "preference" && !(f.category === "preference" && !isOps)) return false;
+    if (factFilter.value === "fact" && !((f.category === "fact" || f.category === "relationship" || f.category === "core_identity") && !isOps)) return false;
+    if (factFilter.value === "temp" && f.valid_until === null) return false;
+    if (factFilter.value === "ops" && !isOps) return false;
     if (!q) return true;
-    return `${f.key} ${f.value} ${f.category} ${f.scope}`.toLowerCase().includes(q);
+    return `${f.key} ${f.value} ${f.category} ${f.scope} ${f.domainLabel || ""} ${f.topicGroup || ""}`.toLowerCase().includes(q);
   });
+});
+
+const filteredExperiences = computed(() => {
+  const rows = detail.value?.experiences ?? [];
+  return rows.filter((e) => {
+    if (expFilter.value === "active") return e.status === "active";
+    if (expFilter.value === "trial") return e.status === "trial";
+    if (expFilter.value === "retired") return e.status === "retired";
+    return true;
+  });
+});
+
+const experienceLayerCounts = computed(() => {
+  const rows = detail.value?.experiences ?? [];
+  return {
+    active: rows.filter((e) => e.status === "active").length,
+    trial: rows.filter((e) => e.status === "trial").length,
+    retired: rows.filter((e) => e.status === "retired").length,
+    total: rows.length,
+  };
 });
 
 const filteredWorks = computed(() => {
@@ -673,6 +792,40 @@ const filteredWorks = computed(() => {
     return true;
   });
 });
+
+const threadCounts = computed(() => {
+  const rows = detail.value?.threads ?? [];
+  const open = rows.filter((t) => t.status === "open" || t.status === "deferred").length;
+  return {
+    all: rows.length,
+    open,
+    closed: rows.length - open,
+  };
+});
+
+const filteredThreads = computed(() => {
+  const rows = detail.value?.threads ?? [];
+  if (threadFilter.value === "open") {
+    return rows.filter((t) => t.status === "open" || t.status === "deferred");
+  }
+  if (threadFilter.value === "closed") {
+    return rows.filter((t) => t.status !== "open" && t.status !== "deferred");
+  }
+  return rows;
+});
+
+const pagedFacts = computed(() => slicePage(filteredFacts.value, "facts"));
+const pagedThreads = computed(() => slicePage(filteredThreads.value, "threads"));
+const pagedMilestones = computed(() => slicePage(detail.value?.milestones ?? [], "milestones"));
+const pagedExperiences = computed(() => slicePage(filteredExperiences.value, "experiences"));
+const pagedAuditCleanup = computed(() => slicePage(auditPreview.value?.cleanupCandidates ?? [], "auditCleanup"));
+const pagedAuditGroups = computed(() => slicePage(auditPreview.value?.consolidationGroups ?? [], "auditGroups"));
+const pagedWorks = computed(() => slicePage(filteredWorks.value, "works"));
+const pagedLeisureLogs = computed(() => slicePage(detail.value?.leisureLogs ?? [], "leisureLogs"));
+const pagedProposals = computed(() => slicePage(detail.value?.metabolismProposals ?? [], "proposals"));
+const pagedReflectionLogs = computed(() => slicePage(detail.value?.reflectionLogs ?? [], "reflectionLogs"));
+const pagedDiagTrace = computed(() => slicePage(diagResult.value?.trace ?? [], "diagTrace"));
+const pagedInjectionLogs = computed(() => slicePage(detail.value?.injectionLogs ?? [], "injectionLogs"));
 
 const pendingProposalsCount = computed(
   () => (detail.value?.metabolismProposals ?? []).filter((p) => p.status === "pending").length,
@@ -877,6 +1030,7 @@ let astrolabeAnimTime = 0;
 let astrolabeWidth = 680;
 let astrolabeHeight = 360;
 let astrolabeHitNodes: Array<{ id: string; x: number; y: number; r: number }> = [];
+let astrolabeHitBoxes: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
 let astrolabeResizeObs: ResizeObserver | null = null;
 const astrolabeReduceMotion =
   typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -1233,6 +1387,7 @@ function drawAstrolabeFrame() {
     ly: number;
   }> = [];
   astrolabeHitNodes = [];
+  astrolabeHitBoxes = [];
 
   for (let i = 0; i < items.length; i++) {
     const a = items[i];
@@ -1433,6 +1588,7 @@ function drawAstrolabeFrame() {
       const tx = onRight ? lx : lx - tagW;
       const ty = ly - tagH * 0.5;
       if (tx < 34 || tx + tagW > w - 34) continue;
+      astrolabeHitBoxes.push({ id: a.id, x: tx, y: ty, w: tagW, h: tagH });
 
       ctx.strokeStyle = astrolabeHexRgba(a.color, isFocus ? 0.88 : 0.44);
       ctx.lineWidth = isFocus ? 1.5 : 1;
@@ -1727,14 +1883,33 @@ function findAstrolabeHit(e: PointerEvent): string | null {
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left;
   const my = e.clientY - rect.top;
+  const curId = hoveredAffectId.value;
+  if (curId) {
+    const curNode = astrolabeHitNodes.find((n) => n.id === curId);
+    if (curNode && Math.hypot(mx - curNode.x, my - curNode.y) <= curNode.r + 5) return curNode.id;
+  }
   for (const n of astrolabeHitNodes) {
-    if (Math.hypot(mx - n.x, my - n.y) <= n.r) return n.id;
+    const pad = curId === n.id ? 5 : 0;
+    if (Math.hypot(mx - n.x, my - n.y) <= n.r + pad) return n.id;
+  }
+  if (curId) {
+    const curBox = astrolabeHitBoxes.find((b) => b.id === curId);
+    if (curBox && mx >= curBox.x - 3 && mx <= curBox.x + curBox.w + 3 && my >= curBox.y - 3 && my <= curBox.y + curBox.h + 3) {
+      return curBox.id;
+    }
+  }
+  for (const b of astrolabeHitBoxes) {
+    const pad = curId === b.id ? 3 : 0;
+    if (mx >= b.x - pad && mx <= b.x + b.w + pad && my >= b.y - pad && my <= b.y + b.h + pad) return b.id;
   }
   return null;
 }
 
 function onAstrolabeMove(e: PointerEvent) {
-  hoveredAffectId.value = findAstrolabeHit(e);
+  const hit = findAstrolabeHit(e);
+  if (hoveredAffectId.value !== hit) {
+    hoveredAffectId.value = hit;
+  }
 }
 
 function onAstrolabeClick(e: PointerEvent) {
@@ -1761,6 +1936,33 @@ function formatTime(value: string | number | null | undefined): string {
   if (!value) return "暂无";
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? "暂无" : d.toLocaleString("zh-CN", { hour12: false });
+}
+
+const rawAffectById = computed(
+  () => new Map((detail.value?.affects.raw ?? []).map((r) => [r.id, r])),
+);
+
+function formatRelativeAge(ms: number): string {
+  const diffMs = Math.max(0, Date.now() - ms);
+  const mins = diffMs / 60000;
+  if (mins < 2) return "刚刚";
+  if (mins < 60) return `${Math.floor(mins)} 分钟前`;
+  const hours = mins / 60;
+  if (hours < 24) return `${hours >= 10 ? Math.floor(hours) : hours.toFixed(1)} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+function resolveAffectTimeText(item: { id: string; startedAt?: number | null; updatedAt?: number | null }): string {
+  const raw = rawAffectById.value.get(item.id);
+  const ms = item.startedAt || raw?.started_at || item.updatedAt || raw?.updated_at || 0;
+  if (!ms || !Number.isFinite(ms)) return "";
+  return `${formatTime(ms)}（${formatRelativeAge(ms)}）`;
+}
+
+function resolveAffectSourceText(item: { id: string; source?: string }): string {
+  const raw = rawAffectById.value.get(item.id);
+  if (item.source === "reflector" || raw?.conversation_id === "reflector") return "闲时反刍";
+  return "当轮落笔";
 }
 
 function moodDotClass(hint: string | undefined): string {
@@ -1956,7 +2158,7 @@ async function loadAll(agentName?: string) {
   errorText.value = "";
   try {
     const [ov] = await Promise.all([
-      agentSoulV8Api.getOverview(lifetime.signal),
+      timeGrainApi.getOverview(lifetime.signal),
       loadAdminExtras(),
     ]);
     if (lifetime.signal.aborted) return;
@@ -1974,7 +2176,7 @@ async function loadAll(agentName?: string) {
       globalDrawerOpen.value = true;
       return;
     }
-    const det = await agentSoulV8Api.getAgent(nextName, lifetime.signal);
+    const det = await timeGrainApi.getAgent(nextName, lifetime.signal);
     if (lifetime.signal.aborted) return;
     detail.value = det;
     heartbeatInput.value = det.meta.heartbeatHours;
@@ -1985,7 +2187,7 @@ async function loadAll(agentName?: string) {
       await loadPreview();
     }
   } catch (err) {
-    showError(err, "暂时无法读取 AgentSoul 8.0 状态");
+    showError(err, "暂时无法读取 TimeGrain 1.0 状态");
   } finally {
     loading.value = false;
   }
@@ -1994,8 +2196,8 @@ async function loadAll(agentName?: string) {
 async function loadAdminExtras() {
   try {
     const [candRes, cfgRes] = await Promise.all([
-      agentSoulV8Api.getCandidates(),
-      agentSoulV8Api.getConfig(),
+      timeGrainApi.getCandidates(),
+      timeGrainApi.getConfig(),
     ]);
     candidates.value = candRes.candidates;
     Object.keys(globalConfig).forEach((k) => delete globalConfig[k]);
@@ -2010,6 +2212,7 @@ async function selectAgent(name: string) {
   if (name === selectedAgent.value && detail.value) return;
   selectedAgent.value = name;
   editingWorkId.value = null;
+  auditPreview.value = null;
   await loadAll(name);
 }
 
@@ -2036,12 +2239,12 @@ function toggleHideCandidate(name: string) {
 async function offboardMember(c: CandidateAgentItem) {
   await runAction(async () => {
     try {
-      await agentSoulV8Api.offboardAgent(c.name, true);
+      await timeGrainApi.offboardAgent(c.name, true);
     } catch {
       const list = enabledWhitelistList.value;
       if (list.includes(c.name)) {
         const nextList = list.filter((x) => x !== c.name);
-        const res = await agentSoulV8Api.saveConfig({ AGENTSOUL_ENABLED_AGENTS: nextList.join(",") });
+        const res = await timeGrainApi.saveConfig({ TIMEGRAIN_ENABLED_AGENTS: nextList.join(",") });
         Object.assign(globalConfig, res.config);
       } else {
         throw new Error("请先重启 VCPToolBox 后再移除槽位");
@@ -2061,13 +2264,77 @@ async function switchTab(tab: TabId) {
 async function loadPreview() {
   if (!selectedAgent.value) return;
   try {
-    const res = await agentSoulV8Api.getContextPreview(selectedAgent.value, previewScene.value);
+    const res = await timeGrainApi.getContextPreview(selectedAgent.value, previewScene.value);
     previewText.value = res.text;
     previewChars.value = res.charCount;
     if (res.budget) previewBudget.value = res.budget;
+    recentDiagnostics.value = Array.isArray(res.recallDiagnostics) ? res.recallDiagnostics : [];
   } catch (err) {
     showError(err, "无法生成注入预览");
   }
+}
+
+async function runRecallDiagnosis() {
+  if (!selectedAgent.value || diagLoading.value) return;
+  diagLoading.value = true;
+  try {
+    diagResult.value = await timeGrainApi.diagnoseRecall(selectedAgent.value, {
+      queryText: diagQueryText.value.trim(),
+      scene: diagScene.value,
+    });
+  } catch (err) {
+    showError(err, "无法运行召回模拟诊断");
+  } finally {
+    diagLoading.value = false;
+  }
+}
+
+function formatDropReason(reason: string | null): string {
+  if (!reason) return "—";
+  const map: Record<string, string> = {
+    below_relevance: "相关性不足",
+    below_relevance_preference: "无关偏好抑制",
+    below_relevance_domain_fact: "无关领域抑制",
+    unrelated_long_or_operational: "无关长文/运维项",
+    unrelated_temp_suppressed: "无关临时项让位",
+    budget_exceeded: "预算不足",
+    entry_limit: "超出条目上限",
+  };
+  return map[reason] || reason;
+}
+
+function formatAbsorbedBadge(absorbedInto: string | null): string {
+  if (!absorbedInto) return "入选";
+  const hashIdx = absorbedInto.indexOf("#");
+  if (hashIdx > -1) {
+    return `合并入选（第 ${absorbedInto.slice(hashIdx + 1)} 组）`;
+  }
+  return "合并入选（同组多值）";
+}
+
+function formatVectorMode(mode: string): string {
+  const map: Record<string, string> = {
+    warm_hit: "热缓存命中",
+    cold_ready: "首轮向量就绪",
+    partial_timeout: "部分超时降级",
+    lexical_fallback_timeout: "超时回退词法",
+    lexical_fallback: "词法降级",
+    no_bridge: "纯词法模式",
+    bridge_error: "向量桥退避/异常",
+    skipped: "已跳过",
+  };
+  return map[mode] || mode;
+}
+
+function formatScoreChannel(channel: string): string {
+  const map: Record<string, string> = {
+    hybrid: "混合（语义+词法）",
+    lexical_only: "纯词法",
+    lexical_partial_unwarmed: "词法（候选待热）",
+    no_query: "无查询词",
+    custom_scorer: "自定义评分",
+  };
+  return map[channel] || channel;
 }
 
 async function runAction(fn: () => Promise<unknown>, okMsg: string) {
@@ -2087,7 +2354,7 @@ async function runAction(fn: () => Promise<unknown>, okMsg: string) {
 async function submitAffect() {
   if (!affectForm.mood.trim()) return;
   await runAction(async () => {
-    await agentSoulV8Api.addAffect(selectedAgent.value, {
+    await timeGrainApi.addAffect(selectedAgent.value, {
       mood: affectForm.mood.trim(),
       reason: affectForm.reason.trim(),
       intensity: Number(affectForm.intensity) || 0.6,
@@ -2099,25 +2366,49 @@ async function submitAffect() {
 
 async function submitFact() {
   if (!factForm.key.trim() || !factForm.value.trim()) return;
+  const rawHours = String(factForm.temporaryHours ?? "").trim();
+  let temporaryHours: number | null = null;
+  if (rawHours !== "") {
+    const parsed = Number(rawHours);
+    if (!Number.isFinite(parsed) || parsed < 0.25 || parsed > 8760) {
+      flash("临时有效时长须在 0.25～8760 小时之间");
+      return;
+    }
+    temporaryHours = parsed;
+  }
   await runAction(async () => {
-    await agentSoulV8Api.saveFact(selectedAgent.value, {
+    await timeGrainApi.saveFact(selectedAgent.value, {
       category: factForm.category,
       key: factForm.key.trim(),
       value: factForm.value.trim(),
-      scope: factForm.scope.trim() || "global",
+      scope: factForm.scope || "global",
+      mode: factForm.mode,
+      temporaryHours,
       protected: factForm.protected,
     });
     factForm.key = "";
     factForm.value = "";
+    factForm.temporaryHours = "";
     factForm.protected = false;
   }, "已更新认知");
+}
+
+function confirmHardDeleteFact(f: SoulFactRow) {
+  if (!detail.value) return;
+  const isProtected = f.protected === 1 || f.category === "core_identity";
+  const msg = isProtected
+    ? `「${f.key}」是受保护核心认知，彻底删除后无法恢复且不再参与旧日记防复活纠偏，确定彻底删除吗？`
+    : `确定彻底删除「${f.key}」这条记录吗？（若希望保留防旧日记复活纠偏，建议改用「撤销」）`;
+  if (!window.confirm(msg)) return;
+  const agentId = detail.value.agentId;
+  runAction(() => timeGrainApi.deleteFact(agentId, f.id, true), "已彻底删除");
 }
 
 async function submitThread() {
   if (!threadForm.title.trim()) return;
   const hours = threadForm.followUpAfterHours ? Number(threadForm.followUpAfterHours) : undefined;
   await runAction(async () => {
-    await agentSoulV8Api.addThread(selectedAgent.value, {
+    await timeGrainApi.addThread(selectedAgent.value, {
       title: threadForm.title.trim(),
       summary: threadForm.summary.trim(),
       kind: threadForm.kind,
@@ -2132,7 +2423,7 @@ async function submitThread() {
 async function submitMilestone() {
   if (!milestoneForm.title.trim() || !milestoneForm.eventDate) return;
   await runAction(async () => {
-    await agentSoulV8Api.addMilestone(selectedAgent.value, { ...milestoneForm });
+    await timeGrainApi.addMilestone(selectedAgent.value, { ...milestoneForm });
     milestoneForm.title = "";
     milestoneForm.eventDate = "";
     milestoneForm.note = "";
@@ -2143,7 +2434,7 @@ async function submitMilestone() {
 async function submitPill() {
   if (!pillForm.text.trim()) return;
   await runAction(async () => {
-    await agentSoulV8Api.addPill(selectedAgent.value, pillForm.text.trim());
+    await timeGrainApi.addPill(selectedAgent.value, pillForm.text.trim());
     pillForm.text = "";
   }, "已放进单轮药盒，下轮回复生效后自动清除");
 }
@@ -2151,16 +2442,52 @@ async function submitPill() {
 async function submitExperience() {
   if (!expForm.guidance.trim()) return;
   await runAction(async () => {
-    await agentSoulV8Api.addExperience(selectedAgent.value, { ...expForm, status: "trial" });
+    await timeGrainApi.addExperience(selectedAgent.value, { ...expForm, status: "trial" });
     expForm.triggerCue = "";
     expForm.guidance = "";
   }, "已添加习惯经验");
 }
 
+async function loadExperienceAuditPreview() {
+  if (!selectedAgent.value || auditLoading.value) return;
+  auditLoading.value = true;
+  try {
+    auditPreview.value = await timeGrainApi.getExperienceAuditPreview(selectedAgent.value);
+  } catch (err) {
+    showError(err, "无法生成历史经验体检预览");
+  } finally {
+    auditLoading.value = false;
+  }
+}
+
+async function applyCleanupCandidate(item: ExperienceAuditCleanupCandidate) {
+  await runAction(async () => {
+    await timeGrainApi.applyExperienceAudit(selectedAgent.value, {
+      kind: "retire_operational",
+      id: item.id,
+      note: "历史经验整理：归档技术操作流水账（原记录保留，可随时恢复）",
+    });
+    auditPreview.value = await timeGrainApi.getExperienceAuditPreview(selectedAgent.value);
+  }, "已归档该条技术操作流水（可随时恢复）");
+}
+
+async function applyConsolidationGroup(group: ExperienceAuditConsolidationGroup) {
+  await runAction(async () => {
+    await timeGrainApi.applyExperienceAudit(selectedAgent.value, {
+      kind: "consolidate_group",
+      keepId: group.keepId,
+      memberIds: group.memberIds,
+      candidateGuidance: group.candidateGuidance,
+      candidateTriggerCue: group.candidateTriggerCue,
+    });
+    auditPreview.value = await timeGrainApi.getExperienceAuditPreview(selectedAgent.value);
+  }, "已归纳相近原则（原记录已保留可恢复）");
+}
+
 async function submitInterest() {
   if (!interestForm.topic.trim()) return;
   await runAction(async () => {
-    await agentSoulV8Api.addInterest(selectedAgent.value, { ...interestForm });
+    await timeGrainApi.addInterest(selectedAgent.value, { ...interestForm });
     interestForm.topic = "";
     interestForm.question = "";
     interestForm.progressNote = "";
@@ -2171,7 +2498,7 @@ async function submitInterest() {
 async function submitWork() {
   if (!workForm.title.trim()) return;
   await runAction(async () => {
-    await agentSoulV8Api.addWork(selectedAgent.value, { ...workForm });
+    await timeGrainApi.addWork(selectedAgent.value, { ...workForm });
     workForm.title = "";
     workForm.summary = "";
     workForm.artifactPath = "";
@@ -2197,7 +2524,7 @@ async function startEditWork(w: SoulWorkRow) {
   workEdit.originKind = w.origin_kind || "original";
   workEdit.contentText = w.content_text || "";
   try {
-    const res = await agentSoulV8Api.getWorkContent(selectedAgent.value, w.id);
+    const res = await timeGrainApi.getWorkContent(selectedAgent.value, w.id);
     if (editingWorkId.value === w.id) {
       if (res.drawerFileName) workEdit.fileName = res.drawerFileName;
       if (res.drawerContent !== null && !workEdit.contentText) {
@@ -2211,14 +2538,14 @@ async function startEditWork(w: SoulWorkRow) {
 
 async function saveWorkEdit(workId: string) {
   await runAction(async () => {
-    await agentSoulV8Api.updateWork(selectedAgent.value, workId, { ...workEdit });
+    await timeGrainApi.updateWork(selectedAgent.value, workId, { ...workEdit });
     editingWorkId.value = null;
   }, "已保存作品修改");
 }
 
 async function saveLeisureSettings() {
   await runAction(async () => {
-    await agentSoulV8Api.updateSettings(selectedAgent.value, {
+    await timeGrainApi.updateSettings(selectedAgent.value, {
       leisureEnabled: leisureOverride.enabled,
       leisureFloorHours: leisureOverride.floorHours,
       leisureShareEnabled: leisureOverride.shareEnabled,
@@ -2229,8 +2556,8 @@ async function saveLeisureSettings() {
 async function toggleGlobalLeisure() {
   const nextEnabled = !(detail.value?.leisure?.enabled ?? overview.value?.leisure?.enabled ?? false);
   await runAction(async () => {
-    const res = await agentSoulV8Api.saveConfig({
-      AGENTSOUL_LEISURE_ENABLED: nextEnabled ? "true" : "false",
+    const res = await timeGrainApi.saveConfig({
+      TIMEGRAIN_LEISURE_ENABLED: nextEnabled ? "true" : "false",
     });
     if (configLoaded.value) {
       Object.assign(globalConfig, res.config);
@@ -2244,7 +2571,7 @@ async function previewLeisurePrompt() {
   if (busy.value) return;
   busy.value = true;
   try {
-    const res = await agentSoulV8Api.runLeisure(selectedAgent.value, true, true, leisureSerendipityPreview.value);
+    const res = await timeGrainApi.runLeisure(selectedAgent.value, true, true, leisureSerendipityPreview.value);
     leisureDryRunResult.value = res;
     leisureDryRunDialog.value = true;
   } catch (err) {
@@ -2256,7 +2583,7 @@ async function previewLeisurePrompt() {
 
 async function triggerLeisureNow() {
   await runAction(async () => {
-    const res = await agentSoulV8Api.runLeisure(
+    const res = await timeGrainApi.runLeisure(
       selectedAgent.value,
       false,
       true,
@@ -2273,7 +2600,7 @@ async function triggerLeisureNow() {
 
 async function onboardCandidate(name: string) {
   await runAction(async () => {
-    const res = await agentSoulV8Api.onboardAgent(name, true);
+    const res = await timeGrainApi.onboardAgent(name, true);
     const notes = [];
     if (res.slotInserted) notes.push("已插入槽位");
     if (res.enabledUpdated) notes.push("已加入白名单");
@@ -2284,7 +2611,7 @@ async function onboardCandidate(name: string) {
 
 async function saveGlobalConfig() {
   await runAction(async () => {
-    const res = await agentSoulV8Api.saveConfig({ ...globalConfig });
+    const res = await timeGrainApi.saveConfig({ ...globalConfig });
     Object.assign(globalConfig, res.config);
     flash(res.liveApplied ? "全局配置已保存并实时生效" : "全局配置已写入 config.env（重启插件后生效）");
   }, "已保存全局配置");
@@ -2292,14 +2619,14 @@ async function saveGlobalConfig() {
 
 async function runMetabolismCheck() {
   await runAction(async () => {
-    const res = await agentSoulV8Api.runMetabolism(selectedAgent.value);
+    const res = await timeGrainApi.runMetabolism(selectedAgent.value);
     flash(`整理完成：自动处理 ${res.autoApplied.length} 项，新增 ${res.proposalsCreated} 条待审建议`);
   }, "已完成灵魂整理体检");
 }
 
 async function runReflectNow() {
   await runAction(async () => {
-    const res = await agentSoulV8Api.runReflect(selectedAgent.value, false);
+    const res = await timeGrainApi.runReflect(selectedAgent.value, false);
     if (res.status === "skipped") {
       flash(res.reason === "no_new_input" ? "暂无新增对话或日记，无需反刍。" : `已跳过（${res.reason || "繁忙"}）`);
       return;
@@ -2316,8 +2643,8 @@ async function runReflectNow() {
 async function toggleGlobalReflect() {
   const nextEnabled = !(detail.value?.reflector?.enabled ?? false);
   await runAction(async () => {
-    const res = await agentSoulV8Api.saveConfig({
-      AGENTSOUL_REFLECT_ENABLED: nextEnabled ? "true" : "false",
+    const res = await timeGrainApi.saveConfig({
+      TIMEGRAIN_REFLECT_ENABLED: nextEnabled ? "true" : "false",
     });
     if (configLoaded.value) {
       Object.assign(globalConfig, res.config);
@@ -2331,7 +2658,7 @@ async function previewReflectNow() {
   if (busy.value) return;
   busy.value = true;
   try {
-    const res = await agentSoulV8Api.runReflect(selectedAgent.value, true);
+    const res = await timeGrainApi.runReflect(selectedAgent.value, true);
     if (res.status === "error") {
       showError(new Error(res.error || "反刍预览失败"));
       return;
@@ -2402,6 +2729,28 @@ watch(selectedAgent, () => {
   astrolabePlaying.value = false;
   selectedAffectId.value = null;
   hoveredAffectId.value = null;
+  threadFilter.value = "all";
+  resetAllPages();
+});
+
+watch([factFilter, factSearch, showInactiveFacts], () => {
+  pagers.facts.page = 1;
+});
+watch(threadFilter, () => {
+  pagers.threads.page = 1;
+});
+watch(expFilter, () => {
+  pagers.experiences.page = 1;
+});
+watch(auditPreview, () => {
+  pagers.auditCleanup.page = 1;
+  pagers.auditGroups.page = 1;
+});
+watch(workFilter, () => {
+  pagers.works.page = 1;
+});
+watch(diagResult, () => {
+  pagers.diagTrace.page = 1;
 });
 
 watch(detail, () => {
@@ -2429,7 +2778,7 @@ onUnmounted(() => {
       <div class="header-left">
         <div class="title-row">
           <span class="material-symbols-outlined title-icon" aria-hidden="true">auto_stories</span>
-          <h1 class="soul-title">岁月有痕 · AgentSoul 8.0</h1>
+          <h1 class="soul-title">岁月有痕 · TimeGrain 1.0</h1>
         </div>
         <div v-if="overview" class="status-pills">
           <span class="stat-pill" :class="overview.live ? 'stat-online' : 'stat-offline'">
@@ -2492,7 +2841,7 @@ onUnmounted(() => {
           <span class="material-symbols-outlined inline-icon" aria-hidden="true">tune</span>
           <div>
             <h2 class="global-console-title">接入成员与全局配置</h2>
-            <p class="row-desc">管理参与 AgentSoul 的成员名单与全局运行参数（作用于全站，不影响单个成员历史记忆）</p>
+            <p class="row-desc">管理参与 TimeGrain 的成员名单与全局运行参数（作用于全站，不影响单个成员历史记忆）</p>
           </div>
         </div>
         <UiButton variant="outline" @click="globalDrawerOpen = false">
@@ -2599,22 +2948,22 @@ onUnmounted(() => {
         <div class="cfg-grid">
           <label class="cfg-field">
             <span>启用成员名单（留空表示全部）</span>
-            <input v-model="globalConfig.AGENTSOUL_ENABLED_AGENTS" class="input-field" placeholder="留空表示所有已接入槽位的成员，或填逗号分隔成员名" />
+            <input v-model="globalConfig.TIMEGRAIN_ENABLED_AGENTS" class="input-field" placeholder="留空表示所有已接入槽位的成员，或填逗号分隔成员名" />
           </label>
           <label class="cfg-field">
             <span>注入字数预算</span>
-            <input v-model="globalConfig.AGENTSOUL_CONTEXT_BUDGET" class="input-field" type="number" min="200" max="4096" />
+            <input v-model="globalConfig.TIMEGRAIN_CONTEXT_BUDGET" class="input-field" type="number" min="200" max="4096" />
           </label>
           <label class="cfg-field">
             <span>安静时段（开始 / 结束）</span>
             <div class="pair-inputs">
-              <input v-model="globalConfig.AGENTSOUL_QUIET_START" class="input-field" placeholder="23:00" />
-              <input v-model="globalConfig.AGENTSOUL_QUIET_END" class="input-field" placeholder="08:30" />
+              <input v-model="globalConfig.TIMEGRAIN_QUIET_START" class="input-field" placeholder="23:00" />
+              <input v-model="globalConfig.TIMEGRAIN_QUIET_END" class="input-field" placeholder="08:30" />
             </div>
           </label>
           <label class="cfg-field">
             <span>主动节律总开关</span>
-            <select v-model="globalConfig.AGENTSOUL_PROACTIVE_ENABLED" class="input-select">
+            <select v-model="globalConfig.TIMEGRAIN_PROACTIVE_ENABLED" class="input-select">
               <option value="false">关闭</option>
               <option value="true">开启</option>
             </select>
@@ -2622,33 +2971,33 @@ onUnmounted(() => {
           </label>
           <label class="cfg-field">
             <span>闲时反刍开关</span>
-            <select v-model="globalConfig.AGENTSOUL_REFLECT_ENABLED" class="input-select">
+            <select v-model="globalConfig.TIMEGRAIN_REFLECT_ENABLED" class="input-select">
               <option value="false">关闭</option>
               <option value="true">开启</option>
             </select>
           </label>
           <label class="cfg-field">
             <span>反刍模型（留空自动继承）</span>
-            <input v-model="globalConfig.AGENTSOUL_REFLECT_MODEL" class="input-field" placeholder="留空自动回退" />
+            <input v-model="globalConfig.TIMEGRAIN_REFLECT_MODEL" class="input-field" placeholder="留空自动回退" />
           </label>
           <label class="cfg-field">
             <span>闲暇时光总开关</span>
-            <select v-model="globalConfig.AGENTSOUL_LEISURE_ENABLED" class="input-select">
+            <select v-model="globalConfig.TIMEGRAIN_LEISURE_ENABLED" class="input-select">
               <option value="false">关闭</option>
               <option value="true">开启</option>
             </select>
           </label>
           <label class="cfg-field">
             <span>闲暇保底阈值（小时）</span>
-            <input v-model="globalConfig.AGENTSOUL_LEISURE_FLOOR_HOURS" class="input-field" type="number" min="6" max="336" />
+            <input v-model="globalConfig.TIMEGRAIN_LEISURE_FLOOR_HOURS" class="input-field" type="number" min="6" max="336" />
           </label>
           <label class="cfg-field">
             <span>闲暇每日全家上限</span>
-            <input v-model="globalConfig.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT" class="input-field" type="number" min="0" max="20" />
+            <input v-model="globalConfig.TIMEGRAIN_LEISURE_DAILY_GLOBAL_LIMIT" class="input-field" type="number" min="0" max="20" />
           </label>
           <label class="cfg-field">
             <span>闲暇允许主动分享</span>
-            <select v-model="globalConfig.AGENTSOUL_LEISURE_SHARE_ENABLED" class="input-select">
+            <select v-model="globalConfig.TIMEGRAIN_LEISURE_SHARE_ENABLED" class="input-select">
               <option value="false">关闭（安静独处）</option>
               <option value="true">开启</option>
             </select>
@@ -2689,7 +3038,7 @@ onUnmounted(() => {
         <span class="material-symbols-outlined reflect-orb-icon">group_add</span>
       </div>
       <div class="row-main">
-        <h2 class="global-console-title">欢迎使用岁月有痕 · AgentSoul 8.0</h2>
+        <h2 class="global-console-title">欢迎使用岁月有痕 · TimeGrain 1.0</h2>
         <p class="row-desc">
           当前还没有接入任何成员。在上方「接入成员与全局配置」中点任意一位成员旁的 <strong>「+ 接入」</strong>，
           系统会自动为她写入占位符并建档——接入后，她的角色卡和全部功能页签就会出现在这里。
@@ -2742,14 +3091,14 @@ onUnmounted(() => {
         <UiButton
           variant="outline"
           :disabled="busy"
-          @click="runAction(() => agentSoulV8Api.updateSettings(detail!.agentId, { heartbeatHours: heartbeatInput }), '已更新心跳间隔')"
+          @click="runAction(() => timeGrainApi.updateSettings(detail!.agentId, { heartbeatHours: heartbeatInput }), '已更新心跳间隔')"
         >
           保存
         </UiButton>
         <UiButton
           :variant="detail.meta.paused ? 'primary' : 'outline'"
           :disabled="busy"
-          @click="runAction(() => agentSoulV8Api.updateSettings(detail!.agentId, { paused: !detail!.meta.paused }), detail!.meta.paused ? '已恢复注入' : '已暂停注入')"
+          @click="runAction(() => timeGrainApi.updateSettings(detail!.agentId, { paused: !detail!.meta.paused }), detail!.meta.paused ? '已恢复注入' : '已暂停注入')"
         >
           <span class="material-symbols-outlined btn-icon" aria-hidden="true">{{ detail.meta.paused ? "play_circle" : "pause_circle" }}</span>
           {{ detail.meta.paused ? "恢复启用" : "暂停" }}
@@ -2896,6 +3245,7 @@ onUnmounted(() => {
                   <span v-if="focusedAstrolabeItem.val < 0.10" class="hud-pill">已自然淡出</span>
                   <span v-else-if="focusedAstrolabeItem.remEcho > 0.05" class="hud-pill">{{ focusedAstrolabeItem.remEcho.toFixed(1) }}h→余韵</span>
                   <span v-if="focusedAstrolabeItem.val >= 0.10" class="hud-pill">{{ focusedAstrolabeItem.remFade.toFixed(1) }}h→平复</span>
+                  <span v-if="resolveAffectTimeText(focusedAstrolabeItem.item)" class="hud-pill">{{ resolveAffectTimeText(focusedAstrolabeItem.item) }}</span>
                 </div>
               </div>
 
@@ -2937,6 +3287,8 @@ onUnmounted(() => {
             <div class="row-title-line">
               <strong>{{ item.moodLabel }}</strong>
               <span class="pill-tag pill-amber">强度 {{ Math.round(item.intensity * 100) }}%</span>
+              <span class="pill-tag">{{ resolveAffectSourceText(item) }}</span>
+              <span v-if="resolveAffectTimeText(item)" class="pill-tag">{{ resolveAffectTimeText(item) }}</span>
             </div>
             <div class="intensity-track">
               <div class="intensity-fill" :style="{ width: `${Math.round(item.intensity * 100)}%` }" />
@@ -2944,11 +3296,11 @@ onUnmounted(() => {
             <p class="row-desc">{{ item.reason || "（未注明具体缘由）" }}</p>
           </div>
           <div class="row-actions">
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.resolveAffect(detail!.agentId, item.id, 'resolve'), '已标记放下（保留余韵）')">
+            <UiButton variant="outline" @click="runAction(() => timeGrainApi.resolveAffect(detail!.agentId, item.id, 'resolve'), '已标记放下（保留余韵）')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">spa</span>
               放下
             </UiButton>
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.resolveAffect(detail!.agentId, item.id, 'reappraise'), '已重评归零')">
+            <UiButton variant="outline" @click="runAction(() => timeGrainApi.resolveAffect(detail!.agentId, item.id, 'reappraise'), '已重评归零')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">restart_alt</span>
               归零
             </UiButton>
@@ -2968,6 +3320,8 @@ onUnmounted(() => {
             <div class="row-title-line">
               <strong>{{ item.moodLabel }}</strong>
               <span class="pill-tag">余韵 {{ Math.round(item.intensity * 100) }}%</span>
+              <span class="pill-tag">{{ resolveAffectSourceText(item) }}</span>
+              <span v-if="resolveAffectTimeText(item)" class="pill-tag">{{ resolveAffectTimeText(item) }}</span>
             </div>
             <p class="row-desc">{{ item.reason }}</p>
           </div>
@@ -3060,9 +3414,28 @@ onUnmounted(() => {
               <option value="fact">事实</option>
               <option value="relationship">关系</option>
             </select>
-            <input v-model="factForm.key" placeholder="键名（如：作息习惯）" class="input-field" />
+            <input v-model="factForm.key" placeholder="键名（推荐中文主题，如：观影偏好）" class="input-field" />
             <input v-model="factForm.value" placeholder="内容" class="input-field grow" />
-            <input v-model="factForm.scope" placeholder="场景（global/casual/technical）" class="input-field" />
+            <select v-model="factForm.scope" class="input-select" aria-label="适用场景">
+              <option value="global">全局通用</option>
+              <option value="casual">日常闲聊</option>
+              <option value="technical">工作 / 技术</option>
+            </select>
+            <select v-model="factForm.mode" class="input-select" aria-label="写入模式" title="同主题多项喜好可选并存追加">
+              <option value="auto">自动并存/更新</option>
+              <option value="append">并存追加（多值）</option>
+              <option value="replace">覆盖替换同键</option>
+            </select>
+            <input
+              v-model="factForm.temporaryHours"
+              type="number"
+              min="0.25"
+              max="8760"
+              step="0.5"
+              placeholder="临时小时(可空)"
+              class="input-field"
+              style="max-width: 8.5rem"
+            />
             <label class="inline-label"><input v-model="factForm.protected" type="checkbox" /> 受保护</label>
             <UiButton variant="primary" :disabled="busy" @click="submitFact">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">save</span>
@@ -3071,12 +3444,32 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <div class="sec-head-row">
+          <div class="filter-chips">
+            <button type="button" class="chip-btn" :class="{ active: factFilter === 'all' }" @click="factFilter = 'all'">
+              全部 ({{ factsSummary.activeCount }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: factFilter === 'preference' }" @click="factFilter = 'preference'">
+              生活偏好 ({{ factsSummary.personalPrefCount }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: factFilter === 'fact' }" @click="factFilter = 'fact'">
+              事实与关系 ({{ factsSummary.personalFactCount }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: factFilter === 'temp' }" @click="factFilter = 'temp'">
+              临时状态 ({{ factsSummary.tempCount }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: factFilter === 'ops' }" @click="factFilter = 'ops'">
+              技术与流水 ({{ factsSummary.opsCount }})
+            </button>
+          </div>
+        </div>
+
         <div v-if="filteredFacts.length === 0" class="zen-empty">
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">search_off</span>
           <span>暂无匹配条目</span>
         </div>
         <div
-          v-for="f in filteredFacts"
+          v-for="f in pagedFacts"
           :key="f.id"
           class="row-item fancy-item"
           :class="f.status !== 'active' ? 'muted-row' : (f.protected === 1 ? 'accent-amber' : 'accent-indigo')"
@@ -3091,21 +3484,43 @@ onUnmounted(() => {
                 <span class="material-symbols-outlined mini-icon" aria-hidden="true">shield_lock</span>
                 受保护
               </span>
+              <span v-if="f.domainLabel && f.domainLabel !== f.key" class="pill-tag pill-accent">
+                {{ f.domainLabel }}
+              </span>
+              <span v-if="f.status === 'active' && (f.siblingCount || 0) > 1" class="pill-tag pill-green">
+                并存 ×{{ f.siblingCount }}
+              </span>
+              <span v-if="f.valid_until" class="pill-tag pill-amber">
+                临时 · 至 {{ formatTime(f.valid_until) }}
+              </span>
+              <span v-if="f.isOperationalLog || f.scope === 'technical'" class="pill-tag">
+                技术/流水
+              </span>
               <strong>{{ f.key }}</strong>
             </div>
             <p class="row-desc">{{ f.value }} <span class="muted">（{{ f.scope }} · {{ STATUS_LABELS[f.status] || f.status }}）</span></p>
           </div>
-          <div v-if="f.status === 'active'" class="row-actions">
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deleteFact(detail!.agentId, f.id, false), '已撤销')">
+          <div class="row-actions">
+            <UiButton
+              v-if="f.status === 'active'"
+              variant="outline"
+              @click="runAction(() => timeGrainApi.deleteFact(detail!.agentId, f.id, false), '已撤销')"
+            >
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">undo</span>
               撤销
             </UiButton>
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deleteFact(detail!.agentId, f.id, true), '已彻底删除')">
+            <UiButton variant="outline" @click="confirmHardDeleteFact(f)">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">delete_outline</span>
               删除
             </UiButton>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="filteredFacts.length"
+          v-model:page="pagers.facts.page"
+          v-model:page-size="pagers.facts.pageSize"
+          :size-options="[10, 20, 50]"
+        />
       </div>
 
       <!-- 3. 惦记的事 & 纪念点 -->
@@ -3132,16 +3547,29 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <h3 class="sec-title">
-          <span class="material-symbols-outlined inline-icon" aria-hidden="true">bookmark_heart</span>
-          事项列表（{{ detail.threads.length }}）
-        </h3>
-        <div v-if="detail.threads.length === 0" class="zen-empty">
+        <div class="sec-head-row">
+          <h3 class="sec-title">
+            <span class="material-symbols-outlined inline-icon" aria-hidden="true">bookmark_heart</span>
+            事项列表（{{ filteredThreads.length }}/{{ threadCounts.all }}）
+          </h3>
+          <div class="filter-chips">
+            <button type="button" class="chip-btn" :class="{ active: threadFilter === 'all' }" @click="threadFilter = 'all'">
+              全部 ({{ threadCounts.all }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: threadFilter === 'open' }" @click="threadFilter = 'open'">
+              进行中 ({{ threadCounts.open }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: threadFilter === 'closed' }" @click="threadFilter = 'closed'">
+              已了结历史 ({{ threadCounts.closed }})
+            </button>
+          </div>
+        </div>
+        <div v-if="filteredThreads.length === 0" class="zen-empty">
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">bookmark_border</span>
-          <span>目前没有挂着的事项</span>
+          <span>当前筛选下没有挂着的事项</span>
         </div>
         <div
-          v-for="t in detail.threads"
+          v-for="t in pagedThreads"
           :key="t.id"
           class="timeline-item fancy-item"
           :class="t.status === 'open' ? 'accent-amber' : 'muted-row'"
@@ -3158,20 +3586,26 @@ onUnmounted(() => {
             <p class="row-desc">{{ t.summary || "（无补充说明）" }}</p>
           </div>
           <div class="row-actions">
-            <UiButton v-if="t.status === 'open'" variant="outline" @click="runAction(() => agentSoulV8Api.updateThreadStatus(detail!.agentId, t.id, 'resolved'), '已解决，关联牵挂已联动松开')">
+            <UiButton v-if="t.status === 'open'" variant="outline" @click="runAction(() => timeGrainApi.updateThreadStatus(detail!.agentId, t.id, 'resolved'), '已解决，关联牵挂已联动松开')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">task_alt</span>
               已解决
             </UiButton>
-            <UiButton v-if="t.status === 'open'" variant="outline" @click="runAction(() => agentSoulV8Api.updateThreadStatus(detail!.agentId, t.id, 'no_follow_up'), '已设为不再追问')">
+            <UiButton v-if="t.status === 'open'" variant="outline" @click="runAction(() => timeGrainApi.updateThreadStatus(detail!.agentId, t.id, 'no_follow_up'), '已设为不再追问')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">notifications_off</span>
               别再问
             </UiButton>
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deleteThread(detail!.agentId, t.id), '已删除事项')">
+            <UiButton variant="outline" @click="runAction(() => timeGrainApi.deleteThread(detail!.agentId, t.id), '已删除事项')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">delete_outline</span>
               删除
             </UiButton>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="filteredThreads.length"
+          v-model:page="pagers.threads.page"
+          v-model:page-size="pagers.threads.pageSize"
+          :size-options="[8, 16, 40]"
+        />
 
         <div class="composer-card">
           <div class="composer-title">
@@ -3198,7 +3632,7 @@ onUnmounted(() => {
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">calendar_today</span>
           <span>尚未登记纪念点</span>
         </div>
-        <div v-for="m in detail.milestones" :key="m.id" class="milestone-card fancy-item accent-rose">
+        <div v-for="m in pagedMilestones" :key="m.id" class="milestone-card fancy-item accent-rose">
           <div class="cal-badge" aria-hidden="true">
             <span class="cal-month">{{ splitMilestoneDate(m.event_date).month }}</span>
             <span class="cal-day">{{ splitMilestoneDate(m.event_date).day }}</span>
@@ -3217,11 +3651,17 @@ onUnmounted(() => {
             </div>
             <p v-if="m.note" class="row-desc">{{ m.note }}</p>
           </div>
-          <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deleteMilestone(detail!.agentId, m.id), '已删除纪念点')">
+          <UiButton variant="outline" @click="runAction(() => timeGrainApi.deleteMilestone(detail!.agentId, m.id), '已删除纪念点')">
             <span class="material-symbols-outlined btn-icon" aria-hidden="true">delete_outline</span>
             删除
           </UiButton>
         </div>
+        <TimeGrainPagination
+          :total="detail.milestones.length"
+          v-model:page="pagers.milestones.page"
+          v-model:page-size="pagers.milestones.pageSize"
+          :size-options="[8, 16, 40]"
+        />
       </div>
 
       <!-- 4. 单轮药盒 -->
@@ -3266,7 +3706,7 @@ onUnmounted(() => {
             <strong>{{ p.text }}</strong>
             <p class="row-desc">放入时间：{{ formatTime(p.created_at) }} · 下轮回复用完即消</p>
           </div>
-          <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deletePill(detail!.agentId, p.id), '已取出')">
+          <UiButton variant="outline" @click="runAction(() => timeGrainApi.deletePill(detail!.agentId, p.id), '已取出')">
             <span class="material-symbols-outlined btn-icon" aria-hidden="true">eject</span>
             取出
           </UiButton>
@@ -3275,10 +3715,94 @@ onUnmounted(() => {
 
       <!-- 5. 习惯与作品馆 -->
       <div v-show="activeTab === 'growth'" class="tab-pane">
-        <h3 class="sec-title">
-          <span class="material-symbols-outlined inline-icon" aria-hidden="true">auto_fix_high</span>
-          沉淀的行为经验（{{ detail.experiences.length }}）
-        </h3>
+        <div class="sec-head-row">
+          <h3 class="sec-title">
+            <span class="material-symbols-outlined inline-icon" aria-hidden="true">auto_fix_high</span>
+            沉淀的行为经验（{{ filteredExperiences.length }}/{{ experienceLayerCounts.total }}）
+          </h3>
+          <div class="filter-chips">
+            <button type="button" class="chip-btn" :class="{ active: expFilter === 'active' }" @click="expFilter = 'active'">
+              成熟习惯 ({{ experienceLayerCounts.active }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: expFilter === 'trial' }" @click="expFilter = 'trial'">
+              形成中原则 ({{ experienceLayerCounts.trial }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: expFilter === 'all' }" @click="expFilter = 'all'">
+              全部 ({{ experienceLayerCounts.total }})
+            </button>
+            <button type="button" class="chip-btn" :class="{ active: expFilter === 'retired' }" @click="expFilter = 'retired'">
+              已撤回历史 ({{ experienceLayerCounts.retired }})
+            </button>
+            <UiButton variant="outline" :loading="auditLoading" @click="loadExperienceAuditPreview">
+              <span class="material-symbols-outlined btn-icon" aria-hidden="true">fact_check</span>
+              历史经验只读整理预览
+            </UiButton>
+          </div>
+        </div>
+        <div v-if="auditPreview" class="audit-preview-card">
+          <div class="sec-head-row">
+            <div class="row-title-line">
+              <span class="pill-tag pill-indigo">只读预览 · 未改动原记录</span>
+              <strong>共 {{ auditPreview.total }} 条</strong>
+              <span class="muted">
+                成熟 {{ auditPreview.counts.activeHabits }} · 形成中 {{ auditPreview.counts.formingPrinciples }} · 疑似技术流水 {{ auditPreview.counts.cleanupCandidates }} · 可归纳 {{ auditPreview.counts.consolidationGroups }} 组 · 冲突 {{ auditPreview.counts.potentialConflicts }}
+              </span>
+            </div>
+            <UiButton variant="outline" @click="auditPreview = null">收起预览</UiButton>
+          </div>
+          <div v-if="auditPreview.cleanupCandidates.length > 0" class="audit-section">
+            <div class="audit-sub-title">疑似技术操作/命令流水账（建议归档，可随时恢复）</div>
+            <div v-for="cand in pagedAuditCleanup" :key="cand.id" class="audit-row">
+              <div class="row-main">
+                <span class="pill-tag pill-amber">操作流水</span>
+                <strong>{{ cand.guidance }}</strong>
+                <p v-if="cand.evidenceNote" class="row-desc">{{ cand.evidenceNote }}</p>
+              </div>
+              <UiButton variant="outline" :disabled="busy" @click="applyCleanupCandidate(cand)">确认归档（可恢复）</UiButton>
+            </div>
+            <TimeGrainPagination
+              :total="auditPreview.cleanupCandidates.length"
+              v-model:page="pagers.auditCleanup.page"
+              v-model:page-size="pagers.auditCleanup.pageSize"
+              :size-options="[6, 15, 30]"
+            />
+          </div>
+          <div v-if="auditPreview.consolidationGroups.length > 0" class="audit-section">
+            <div class="audit-sub-title">可归纳相近原则（保守保留最高印证次数，不虚增）</div>
+            <div v-for="group in pagedAuditGroups" :key="group.keepId" class="audit-row">
+              <div class="row-main">
+                <span class="pill-tag pill-indigo">保守印证 {{ group.conservativelyVerifiedSupportCount }}</span>
+                <strong>{{ group.candidateGuidance }}</strong>
+                <p class="row-desc">
+                  拟保留主条 + 归并 {{ group.members.length - 1 }} 条相近记录：{{ group.members.map((m) => m.guidance).join(" / ") }}
+                </p>
+              </div>
+              <UiButton variant="outline" :disabled="busy" @click="applyConsolidationGroup(group)">确认归纳</UiButton>
+            </div>
+            <TimeGrainPagination
+              :total="auditPreview.consolidationGroups.length"
+              v-model:page="pagers.auditGroups.page"
+              v-model:page-size="pagers.auditGroups.pageSize"
+              :size-options="[6, 15, 30]"
+              item-label="组"
+            />
+          </div>
+          <div v-if="auditPreview.potentialConflicts.length > 0" class="audit-section">
+            <div class="audit-sub-title">潜在方向冲突（请人工判断保留哪条或拆清条件）</div>
+            <div v-for="cf in auditPreview.potentialConflicts" :key="`${cf.aId}-${cf.bId}`" class="audit-row">
+              <div class="row-main">
+                <span class="pill-tag pill-amber">冲突</span>
+                <p class="row-desc">A：{{ cf.aGuidance }} ｜ B：{{ cf.bGuidance }}</p>
+              </div>
+            </div>
+          </div>
+          <div
+            v-if="auditPreview.cleanupCandidates.length === 0 && auditPreview.consolidationGroups.length === 0 && auditPreview.potentialConflicts.length === 0"
+            class="row-desc"
+          >
+            当前记录结构挺清爽，没有检测到明显的操作流水账、重复组或冲突。
+          </div>
+        </div>
         <div class="composer-card">
           <div class="form-row">
             <select v-model="expForm.scene" class="input-select">
@@ -3287,19 +3811,19 @@ onUnmounted(() => {
               <option value="global">通用</option>
             </select>
             <input v-model="expForm.triggerCue" placeholder="触发情境" class="input-field" />
-            <input v-model="expForm.guidance" placeholder="调整方式" class="input-field grow" />
+            <input v-model="expForm.guidance" placeholder="长期行为/相处原则（勿填命令或文件路径）" class="input-field grow" />
             <UiButton variant="primary" :disabled="busy" @click="submitExperience">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">add</span>
               添加
             </UiButton>
           </div>
         </div>
-        <div v-if="detail.experiences.length === 0" class="zen-empty">
+        <div v-if="filteredExperiences.length === 0" class="zen-empty">
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">psychology_alt</span>
-          <span>暂无经验记录，会在相处与反刍里慢慢长出来</span>
+          <span>当前筛选下暂无经验记录，会在相处与反刍里慢慢长出来</span>
         </div>
         <div
-          v-for="e in detail.experiences"
+          v-for="e in pagedExperiences"
           :key="e.id"
           class="row-item fancy-item"
           :class="e.status === 'retired' ? 'muted-row' : (e.status === 'active' ? 'accent-emerald' : 'accent-amber')"
@@ -3328,22 +3852,34 @@ onUnmounted(() => {
               </span>
             </div>
             <p class="row-desc"><strong v-if="e.trigger_cue">{{ e.trigger_cue }}时：</strong>{{ e.behavior_guidance }}</p>
+            <p v-if="e.evidence_note" class="row-desc muted">形成依据：{{ e.evidence_note }}</p>
+            <p v-if="e.counter_note" class="row-desc muted">调整/撤回说明：{{ e.counter_note }}</p>
           </div>
           <div class="row-actions">
-            <UiButton v-if="e.status === 'trial'" variant="outline" @click="runAction(() => agentSoulV8Api.updateExperience(detail!.agentId, e.id, 'promote'), '已升格生效')">
+            <UiButton v-if="e.status === 'trial'" variant="outline" @click="runAction(() => timeGrainApi.updateExperience(detail!.agentId, e.id, 'promote'), '已升格生效')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">upgrade</span>
               升格
             </UiButton>
-            <UiButton v-if="e.status !== 'retired'" variant="outline" @click="runAction(() => agentSoulV8Api.updateExperience(detail!.agentId, e.id, 'retire'), '已撤回经验')">
+            <UiButton v-if="e.status !== 'retired'" variant="outline" @click="runAction(() => timeGrainApi.updateExperience(detail!.agentId, e.id, 'retire'), '已撤回经验')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">archive</span>
               撤回
             </UiButton>
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.deleteExperience(detail!.agentId, e.id), '已删除')">
+            <UiButton v-if="e.status === 'retired'" variant="outline" @click="runAction(() => timeGrainApi.updateExperience(detail!.agentId, e.id, 'restore'), '已恢复经验')">
+              <span class="material-symbols-outlined btn-icon" aria-hidden="true">restore</span>
+              恢复
+            </UiButton>
+            <UiButton variant="outline" @click="runAction(() => timeGrainApi.deleteExperience(detail!.agentId, e.id), '已删除')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">delete_outline</span>
               删除
             </UiButton>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="filteredExperiences.length"
+          v-model:page="pagers.experiences.page"
+          v-model:page-size="pagers.experiences.pageSize"
+          :size-options="[10, 20, 50]"
+        />
 
         <div class="sec-head-row">
           <h3 class="sec-title">
@@ -3378,11 +3914,11 @@ onUnmounted(() => {
             <p class="row-desc">{{ i.progress_note || "刚开始琢磨" }}<span v-if="i.next_step"> · 下一步：{{ i.next_step }}</span></p>
           </div>
           <div class="row-actions">
-            <UiButton v-if="i.status === 'active'" variant="outline" @click="runAction(() => agentSoulV8Api.updateInterest(detail!.agentId, i.id, { status: 'paused' }), '已暂停兴趣')">
+            <UiButton v-if="i.status === 'active'" variant="outline" @click="runAction(() => timeGrainApi.updateInterest(detail!.agentId, i.id, { status: 'paused' }), '已暂停兴趣')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">pause</span>
               暂停
             </UiButton>
-            <UiButton v-if="i.status === 'paused'" variant="outline" @click="runAction(() => agentSoulV8Api.updateInterest(detail!.agentId, i.id, { status: 'active' }), '已恢复兴趣')">
+            <UiButton v-if="i.status === 'paused'" variant="outline" @click="runAction(() => timeGrainApi.updateInterest(detail!.agentId, i.id, { status: 'active' }), '已恢复兴趣')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">play_arrow</span>
               恢复
             </UiButton>
@@ -3429,7 +3965,7 @@ onUnmounted(() => {
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">brush</span>
           <span>当前筛选下还没有作品</span>
         </div>
-        <div v-for="w in filteredWorks" :key="w.id" class="work-card fancy-item" :class="w.status !== 'active' ? 'muted-row' : (w.stage === 'completed' ? 'accent-emerald' : 'accent-amber')">
+        <div v-for="w in pagedWorks" :key="w.id" class="work-card fancy-item" :class="w.status !== 'active' ? 'muted-row' : (w.stage === 'completed' ? 'accent-emerald' : 'accent-amber')">
           <div class="work-head">
             <div class="tl-icon rtl-diary">
               <span class="material-symbols-outlined" aria-hidden="true">{{ workKindIcon(w.kind) }}</span>
@@ -3455,7 +3991,7 @@ onUnmounted(() => {
                 <span class="material-symbols-outlined btn-icon" aria-hidden="true">edit</span>
                 {{ editingWorkId === w.id ? "收起" : "阅读/编辑" }}
               </UiButton>
-              <UiButton v-if="w.status === 'active'" variant="outline" @click="runAction(() => agentSoulV8Api.withdrawWork(detail!.agentId, w.id), '已撤下作品')">
+              <UiButton v-if="w.status === 'active'" variant="outline" @click="runAction(() => timeGrainApi.withdrawWork(detail!.agentId, w.id), '已撤下作品')">
                 <span class="material-symbols-outlined btn-icon" aria-hidden="true">unpublished</span>
                 撤下
               </UiButton>
@@ -3486,6 +4022,13 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="filteredWorks.length"
+          v-model:page="pagers.works.page"
+          v-model:page-size="pagers.works.pageSize"
+          :size-options="[8, 16, 40]"
+          item-label="件"
+        />
       </div>
 
       <!-- 6. 闲暇时光 -->
@@ -3511,7 +4054,17 @@ onUnmounted(() => {
                 <span class="pill-tag">保底阈值 {{ detail.leisure?.agent?.effectiveFloorHours ?? 48 }}h</span>
                 <span class="pill-tag">今日全家 {{ detail.leisure?.usedToday ?? 0 }}/{{ detail.leisure?.maxDailyGlobal ?? 2 }}</span>
                 <span class="pill-tag">{{ detail.leisure?.agent?.effectiveShareEnabled ? "允许主动分享" : "安静独处模式" }}</span>
+                <span class="pill-tag">{{ detail.leisure?.timerRunning ? "巡检运行中" : "巡检未启动" }}</span>
+                <span v-if="detail.leisure?.agent?.waitingReason" class="pill-tag pill-indigo">
+                  {{ LEISURE_WAIT_LABELS[detail.leisure.agent.waitingReason] || detail.leisure.agent.waitingReason }}
+                </span>
+                <span v-if="detail.leisure?.agent?.earliestEligibleAt" class="pill-tag">
+                  最早资格 {{ formatTime(detail.leisure.agent.earliestEligibleAt) }}
+                </span>
               </div>
+              <p v-if="detail.leisure?.lastError" class="err-line">
+                最近巡检异常：{{ detail.leisure.lastError.message }}
+              </p>
               <p class="roam-hint">
                 日常自动唤醒默认含 35%「无界漫游」概率；点亮右侧按钮可让本次预览或立即活动暂隐既有兴趣，去未知领域自由采风。
               </p>
@@ -3602,20 +4155,24 @@ onUnmounted(() => {
           </p>
         </div>
 
-        <!-- 待执行续约卡片 -->
-        <div v-if="detail.pendingContinuations && detail.pendingContinuations.length > 0" class="cont-card">
+        <!-- 待执行续约卡片（最多并存 3 条不同话题书签） -->
+        <div
+          v-for="cont in (detail.pendingContinuations || [])"
+          :key="cont.id"
+          class="cont-card"
+        >
           <div class="row-main">
-            <span class="pill-tag pill-indigo">待续约（第 {{ detail.pendingContinuations[0].chain_depth }}/2 步）</span>
-            <strong>{{ detail.pendingContinuations[0].topic }}</strong>
+            <span class="pill-tag pill-indigo">待续书签（第 {{ cont.chain_depth }}/2 步）</span>
+            <strong>{{ cont.topic }}</strong>
             <p class="row-desc">
-              {{ detail.pendingContinuations[0].note || "下次闲暇继续看看" }}
-              · 预计 {{ formatTime(detail.pendingContinuations[0].due_at) }}
+              {{ cont.note || "下次闲暇继续看看" }}
+              · 预计 {{ formatTime(cont.due_at) }}
             </p>
           </div>
           <UiButton
             variant="outline"
             :disabled="busy"
-            @click="runAction(() => agentSoulV8Api.cancelContinuation(detail!.agentId, detail!.pendingContinuations![0].id), '已取消续约')"
+            @click="runAction(() => timeGrainApi.cancelContinuation(detail!.agentId, cont.id), '已取消续约')"
           >
             取消
           </UiButton>
@@ -3630,7 +4187,7 @@ onUnmounted(() => {
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">local_cafe</span>
           <span>还没有闲暇记录。可以先点「预览提示词」看看她醒来会收到什么线索</span>
         </div>
-        <div v-for="log in detail.leisureLogs" :key="log.id" class="timeline-item fancy-item">
+        <div v-for="log in pagedLeisureLogs" :key="log.id" class="timeline-item fancy-item">
           <div class="tl-icon" :class="`tl-${log.status}`">
             <span class="material-symbols-outlined" aria-hidden="true">{{ leisureModeIcon(log.mode) }}</span>
           </div>
@@ -3652,6 +4209,12 @@ onUnmounted(() => {
             <p v-if="log.error" class="err-line">{{ log.error }}</p>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="detail.leisureLogs?.length || 0"
+          v-model:page="pagers.leisureLogs.page"
+          v-model:page-size="pagers.leisureLogs.pageSize"
+          :size-options="[8, 16, 30]"
+        />
       </div>
 
       <!-- 7. 灵魂整理 -->
@@ -3772,7 +4335,7 @@ onUnmounted(() => {
           <span>心镜澄明，暂无需要你拍板的整理建议</span>
         </div>
         <div
-          v-for="prop in detail.metabolismProposals"
+          v-for="prop in pagedProposals"
           :key="prop.id"
           class="row-item prop-card"
           :class="prop.status === 'pending' ? 'prop-pending' : 'muted-row'"
@@ -3790,16 +4353,22 @@ onUnmounted(() => {
             <p class="row-desc prop-summary">{{ prop.summary }}</p>
           </div>
           <div v-if="prop.status === 'pending'" class="row-actions">
-            <UiButton variant="primary" @click="runAction(() => agentSoulV8Api.decideProposal(detail!.agentId, prop.id, 'approve'), '已批准执行')">
+            <UiButton variant="primary" @click="runAction(() => timeGrainApi.decideProposal(detail!.agentId, prop.id, 'approve'), '已批准执行')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">check_circle</span>
               批准
             </UiButton>
-            <UiButton variant="outline" @click="runAction(() => agentSoulV8Api.decideProposal(detail!.agentId, prop.id, 'dismiss'), '已忽略')">
+            <UiButton variant="outline" @click="runAction(() => timeGrainApi.decideProposal(detail!.agentId, prop.id, 'dismiss'), '已忽略')">
               <span class="material-symbols-outlined btn-icon" aria-hidden="true">close</span>
               忽略
             </UiButton>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="detail.metabolismProposals.length"
+          v-model:page="pagers.proposals.page"
+          v-model:page-size="pagers.proposals.pageSize"
+          :size-options="[8, 20, 50]"
+        />
 
         <!-- 下半区：闲时反刍战报时间轴 -->
         <div class="sec-head-row">
@@ -3812,7 +4381,7 @@ onUnmounted(() => {
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">nights_stay</span>
           <span>暂无反刍战报（对话静默或写完新日记后会自动沉淀）</span>
         </div>
-        <div v-for="log in detail.reflectionLogs" :key="log.id" class="timeline-item reflect-log-card">
+        <div v-for="log in pagedReflectionLogs" :key="log.id" class="timeline-item reflect-log-card">
           <div
             class="tl-icon"
             :class="log.status === 'error' ? 'rtl-error' : (REFLECT_TRIGGER_META[log.trigger_reason]?.cls || 'rtl-idle')"
@@ -3861,6 +4430,12 @@ onUnmounted(() => {
             </details>
           </div>
         </div>
+        <TimeGrainPagination
+          :total="detail.reflectionLogs?.length || 0"
+          v-model:page="pagers.reflectionLogs.page"
+          v-model:page-size="pagers.reflectionLogs.pageSize"
+          :size-options="[6, 12, 24]"
+        />
       </div>
 
       <!-- 8. 注入透视 -->
@@ -3928,6 +4503,105 @@ onUnmounted(() => {
           <pre class="preview-box">{{ previewText || "（暂无内容）" }}</pre>
         </div>
 
+        <!-- P17 召回透视与模拟诊断 -->
+        <div class="sub-card">
+          <div class="toolbar-row space-between">
+            <div class="sub-title">
+              <span class="material-symbols-outlined inline-icon" aria-hidden="true">troubleshoot</span>
+              召回透视与模拟诊断（只读，不消耗药盒/不写库）
+            </div>
+            <div class="row-actions">
+              <select v-model="diagScene" class="input-select" aria-label="模拟场景">
+                <option value="">自动判定场景</option>
+                <option value="casual">日常闲聊</option>
+                <option value="technical">工作 / 技术</option>
+              </select>
+              <UiButton variant="outline" :disabled="diagLoading" @click="runRecallDiagnosis">
+                <span class="material-symbols-outlined btn-icon" aria-hidden="true">science</span>
+                {{ diagLoading ? "模拟中…" : "模拟本轮召回" }}
+              </UiButton>
+            </div>
+          </div>
+          <input
+            v-model="diagQueryText"
+            class="diag-query-input"
+            type="text"
+            placeholder="输入想验证的用户提问（例如：今晚想找部电影看看，按我的喜好推荐几部）"
+            @keyup.enter="runRecallDiagnosis"
+          />
+
+          <div v-if="diagResult" class="diag-summary-wrap">
+            <div class="status-pills">
+              <span class="stat-pill">场景：{{ diagResult.scene }}</span>
+              <span class="stat-pill">
+                清洗：{{ diagResult.queryCleanup.rawLength }} → {{ diagResult.queryCleanup.cleanLength }} 字
+                <template v-if="diagResult.queryCleanup.strippedWrappers.length">（已剥离 {{ diagResult.queryCleanup.strippedWrappers.join(", ") }}）</template>
+              </span>
+              <span class="stat-pill">
+                向量通道：{{ formatVectorMode(diagResult.vectorPrep.mode) }} · {{ diagResult.vectorPrep.elapsedMs }}ms
+                （{{ diagResult.vectorPrep.queryVectorReady ? diagResult.vectorPrep.queryVectorSource : "无查询向量" }}）
+              </span>
+              <span class="stat-pill">
+                渲染条目/覆盖原条：{{ diagResult.renderedFactCount }} / {{ diagResult.coveredFactCount }}
+              </span>
+              <span class="stat-pill">
+                动态预算：{{ diagResult.usedChars }} / {{ diagResult.budget }} 字
+              </span>
+            </div>
+            <div class="diag-table-wrap">
+              <table class="diag-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>ID / 主题</th>
+                    <th>字面 · 语义 · 融合</th>
+                    <th>通道</th>
+                    <th>关联来源</th>
+                    <th>状态 / 落选原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in pagedDiagTrace" :key="item.id" :class="{ 'diag-row-hit': item.selected }">
+                    <td>{{ item.rank }}</td>
+                    <td>
+                      <span class="diag-id">{{ item.id }}</span>
+                      <span v-if="item.key" class="diag-key"> {{ item.key }}</span>
+                      <span v-if="item.topicGroup" class="pill-tag">{{ item.topicGroup }}</span>
+                    </td>
+                    <td>{{ item.lex.toFixed(2) }} · {{ item.sem === null ? "—" : item.sem.toFixed(2) }} · <b>{{ item.fused.toFixed(2) }}</b></td>
+                    <td>{{ formatScoreChannel(item.channel) }}</td>
+                    <td>{{ item.associationSource || (item.ragTopicCueHit ? "RAG线索" : "直召") }}</td>
+                    <td>
+                      <span v-if="item.selected" class="diag-hit-badge">
+                        {{ formatAbsorbedBadge(item.absorbedInto) }}
+                      </span>
+                      <span v-else>{{ formatDropReason(item.dropReason) }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <TimeGrainPagination
+              :total="diagResult.trace.length"
+              v-model:page="pagers.diagTrace.page"
+              v-model:page-size="pagers.diagTrace.pageSize"
+              :size-options="[10, 20, 50]"
+            />
+          </div>
+
+          <div v-if="recentDiagnostics.length > 0" class="diag-recent-wrap">
+            <div class="audit-sub-title">最近实时请求摘要（内存脱敏保留 {{ recentDiagnostics.length }} 条）</div>
+            <div v-for="d in recentDiagnostics.slice(0, 5)" :key="d.requestId" class="diag-recent-row">
+              <span>{{ formatTime(d.timestamp) }}</span>
+              <span>话题 {{ d.conversationId }}（{{ d.conversationIdSource }}）</span>
+              <span>{{ d.scene }}</span>
+              <span>{{ formatVectorMode(d.vectorPrep.mode) }} · {{ d.vectorPrep.elapsedMs }}ms</span>
+              <span>渲染 {{ d.renderedFactCount }} / 覆盖 {{ d.coveredFactCount }}</span>
+              <span>{{ d.usedChars }}/{{ d.budget }} 字</span>
+            </div>
+          </div>
+        </div>
+
         <h3 class="sec-title">
           <span class="material-symbols-outlined inline-icon" aria-hidden="true">receipt_long</span>
           最近实际注入记录（{{ detail.injectionLogs.length }}）
@@ -3936,13 +4610,19 @@ onUnmounted(() => {
           <span class="material-symbols-outlined zen-icon" aria-hidden="true">receipt</span>
           <span>暂无实际注入记录（开聊后会自动出现在这里）</span>
         </div>
-        <details v-for="log in detail.injectionLogs" :key="log.id" class="log-item fancy-item">
+        <details v-for="log in pagedInjectionLogs" :key="log.id" class="log-item fancy-item">
           <summary>
             {{ formatTime(log.created_at) }} · {{ log.conversation_id }} · {{ log.scene }} · {{ log.char_count }} 字
             （心境{{ log.affect_count }} / 事项{{ log.thread_count }} / 认知{{ log.fact_count }} / 药{{ log.pill_count }}）
           </summary>
           <pre class="preview-box preview-sm">{{ log.preview_text }}</pre>
         </details>
+        <TimeGrainPagination
+          :total="detail.injectionLogs.length"
+          v-model:page="pagers.injectionLogs.page"
+          v-model:page-size="pagers.injectionLogs.pageSize"
+          :size-options="[8, 16, 30]"
+        />
       </div>
     </div>
 
@@ -4784,17 +5464,20 @@ onUnmounted(() => {
   .astrolabe-cockpit {
     grid-template-columns: minmax(0, 1.52fr) minmax(20rem, 25.5rem);
     align-items: stretch;
+    height: 33.5rem;
   }
 }
 .astrolabe-stage-pane {
   position: relative;
   min-width: 0;
+  height: 24rem;
   min-height: 24rem;
   background: #050811;
 }
 @media (min-width: 64rem) {
   .astrolabe-stage-pane {
-    min-height: 30rem;
+    height: 33.5rem;
+    min-height: 33.5rem;
   }
 }
 .astrolabe-canvas {
@@ -4815,6 +5498,9 @@ onUnmounted(() => {
 }
 @media (min-width: 64rem) {
   .astrolabe-hud-pane {
+    height: 33.5rem;
+    box-sizing: border-box;
+    overflow: hidden;
     border-top: none;
     border-left: 1px solid rgba(56, 189, 248, 0.16);
   }
@@ -4886,6 +5572,7 @@ onUnmounted(() => {
 .hud-focus-card {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 0.45rem;
   padding: 0.72rem 0.82rem;
   border-radius: 0.62rem;
@@ -4910,6 +5597,9 @@ onUnmounted(() => {
   font-size: 0.9rem;
   line-height: 1.35;
   color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .hud-focus-pct {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -4920,6 +5610,11 @@ onUnmounted(() => {
 }
 .hud-focus-reason {
   margin: 0;
+  height: 3.6rem;
+  min-height: 3.6rem;
+  max-height: 3.6rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
   font-size: 0.8rem;
   line-height: 1.5;
   color: rgba(226, 232, 240, 0.82);
@@ -4927,7 +5622,11 @@ onUnmounted(() => {
 .hud-focus-pills {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 0.32rem;
+  min-height: 3.1rem;
+  max-height: 3.1rem;
+  overflow: hidden;
 }
 .hud-pill {
   padding: 0.1rem 0.46rem;
@@ -4941,7 +5640,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.34rem;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .hud-star-row {
   display: grid;
@@ -5284,7 +5986,75 @@ onUnmounted(() => {
 }
 .modal-wide { width: min(46rem, 100%); }
 .err-line { color: color-mix(in srgb, #ef4444 78%, var(--primary-text)); font-size: 0.84rem; margin: 0.25rem 0 0; }
+.audit-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 0.78rem;
+  border: 1px dashed var(--soul-border-strong);
+  background: var(--surface-overlay-soft);
+}
+.audit-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.audit-sub-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--secondary-text);
+}
+.audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.72rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--soul-border);
+  background: var(--soul-subcard-bg);
+}
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.diag-query-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0.55rem 0 0.7rem;
+  padding: 0.5rem 0.72rem;
+  border-radius: 0.58rem;
+  border: 1px solid var(--soul-border-strong);
+  background: var(--soul-subcard-bg);
+  color: var(--primary-text);
+  font-size: 0.85rem;
+}
+.diag-summary-wrap { display: flex; flex-direction: column; gap: 0.65rem; }
+.diag-table-wrap { overflow-x: auto; }
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.diag-table th, .diag-table td {
+  text-align: left;
+  padding: 0.36rem 0.5rem;
+  border-bottom: 1px solid var(--soul-border);
+  white-space: nowrap;
+}
+.diag-row-hit { background: color-mix(in srgb, var(--accent-color, #4f46e5) 8%, transparent); }
+.diag-hit-badge { color: #16a34a; font-weight: 600; }
+.diag-id { font-family: ui-monospace, monospace; opacity: 0.75; font-size: 0.72rem; }
+.diag-key { font-weight: 500; margin-right: 0.3rem; }
+.diag-recent-wrap { margin-top: 0.7rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.diag-recent-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  font-size: 0.75rem;
+  opacity: 0.85;
+  padding: 0.25rem 0.45rem;
+  border-radius: 0.42rem;
+  background: var(--surface-overlay-soft);
+}
 
 @keyframes auraBreath {
   0%, 100% { transform: scale(1); opacity: 0.92; }

@@ -1,16 +1,37 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const Database = require('better-sqlite3');
 const { resolveEmotionMeta, intensityAt, clamp01, HOUR_MS, DEFAULT_RESIDUAL_RESOLVED } = require('../core/affect');
+const { isWindowsReservedName } = require('./work-drawer');
+const {
+  assessExperienceAdmission,
+  extractSourceTokens,
+  attachSourceToken,
+  isSameEventEvidence
+} = require('../core/experience-policy');
 
-const APP_ID = 0x41533830; // 'AS80'
+const APP_ID = 0x54473130; // 'TG10'
+const LEGACY_APP_ID = 0x41533830; // 'AS80'
 const SCHEMA_VERSION = 4;
 const MAX_ACTIVE_INTERESTS = 3;
+const MAX_PENDING_CONTINUATIONS = 3;
+const MAX_LEISURE_CHAIN_DEPTH = 2;
 const DEFAULT_THREAD_EXPIRE_MS = 30 * 24 * HOUR_MS;
 const DEFAULT_MENTION_COOLDOWN_MS = 4 * HOUR_MS;
+const SINGLETON_PREF_KEY_RE = /(?:^(?:回复|沟通|交流|说话|表达|输出|叙事|聊天|互动|联系|打扰|提醒|唤醒|作息|睡眠|起床|午休)|^(?:风格|语气|称呼|长度|频率|方式|节奏|模式|态度|底线|作息|时间)$|(?:称呼|语气|长度|频率|底线|作息|睡眠时间|起床时间|休息时间)$)/;
+const EXPLICIT_REPLACE_VAL_RE = /^(?:不再|改成|换成|改为)/;
+
+function isSingletonPreferenceKey(key, value = '') {
+  const cleanKey = String(key || '').trim();
+  const cleanVal = String(value || '').trim();
+  if (SINGLETON_PREF_KEY_RE.test(cleanKey)) return true;
+  if (cleanVal && EXPLICIT_REPLACE_VAL_RE.test(cleanVal)) return true;
+  return false;
+}
 
 const SCHEMA_SQL = `
   CREATE TABLE agent_meta (
@@ -375,7 +396,7 @@ function dayStartMs(now) {
   return d.getTime();
 }
 
-function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
+function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRoots = null } = {}) {
   if (filename !== ':memory:') {
     fs.mkdirSync(path.dirname(filename), { recursive: true });
   }
@@ -385,11 +406,46 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
   if (filename !== ':memory:') {
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
+    db.pragma('wal_autocheckpoint = 250');
+    db.pragma('journal_size_limit = 1048576');
+  }
+
+  const resolvedArtifactRoots = [path.resolve(os.tmpdir())];
+  if (filename && filename !== ':memory:') {
+    resolvedArtifactRoots.push(path.resolve(path.dirname(filename)));
+  }
+  if (Array.isArray(allowedArtifactRoots)) {
+    for (const root of allowedArtifactRoots) {
+      if (root) resolvedArtifactRoots.push(path.resolve(String(root)));
+    }
+  }
+
+  function isAllowedLocalArtifactPath(rawPath) {
+    const raw = String(rawPath || '').trim();
+    if (!raw || /^(?:\\\\|\/\/)/.test(raw) || isWindowsReservedName(raw)) {
+      return false;
+    }
+    const full = path.resolve(raw);
+    const segments = full.split(/[\\/]+/).filter(Boolean);
+    if (segments.some((seg) => !seg.endsWith(':') && isWindowsReservedName(seg))) {
+      return false;
+    }
+    const isWin = process.platform === 'win32';
+    const normFull = isWin ? full.toLowerCase() : full;
+    for (const root of resolvedArtifactRoots) {
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const normRoot = isWin ? root.toLowerCase() : root;
+      const normPrefix = isWin ? prefix.toLowerCase() : prefix;
+      if (normFull !== normRoot && normFull.startsWith(normPrefix)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   const currentAppId = db.pragma('application_id', { simple: true });
   const version = db.pragma('user_version', { simple: true });
-  if (currentAppId !== 0 && currentAppId !== APP_ID) {
+  if (currentAppId !== 0 && currentAppId !== APP_ID && currentAppId !== LEGACY_APP_ID) {
     db.close();
     throw new Error(`Unexpected SQLite application_id: ${currentAppId}`);
   }
@@ -454,7 +510,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     })();
   } else if (version > SCHEMA_VERSION) {
     db.close();
-    throw new Error(`Unsupported AgentSoulV8 schema version: ${version}`);
+    throw new Error(`Unsupported TimeGrain schema version: ${version}`);
   }
 
   function nowMs(override) {
@@ -638,6 +694,63 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return nextAt;
   }
 
+  function markLeisureBaseline(agentId, now = nowMs()) {
+    const nextAt = markLeisureWake(agentId, now);
+    const existingBaseline = db.prepare(`
+      SELECT id FROM leisure_logs WHERE agent_id = ? AND trigger_kind = 'baseline' LIMIT 1
+    `).get(agentId);
+    if (!existingBaseline) {
+      db.prepare(`
+        INSERT INTO leisure_logs(id, agent_id, trigger_kind, mode, summary, tool_used, evidence_json, status, error, created_at)
+        VALUES (?, ?, 'baseline', 'init', ?, '', '{}', 'baseline', '', ?)
+      `).run(makeId('lsr'), agentId, '首次启用闲暇保底计时基准（未触发模型唤醒）', now);
+    }
+    return nextAt;
+  }
+
+  // Strictly read-only: uses getMeta, never ensureMeta.
+  function getLeisureWakeSummary(agentId) {
+    const meta = getMeta(agentId);
+    const actualRow = db.prepare(`
+      SELECT created_at, trigger_kind, status
+      FROM leisure_logs
+      WHERE agent_id = ? AND trigger_kind IN ('floor', 'continuation', 'manual')
+      ORDER BY created_at DESC LIMIT 1
+    `).get(agentId);
+    const baselineRow = db.prepare(`
+      SELECT created_at
+      FROM leisure_logs
+      WHERE agent_id = ? AND trigger_kind = 'baseline'
+      ORDER BY created_at DESC LIMIT 1
+    `).get(agentId);
+    if (actualRow) {
+      return {
+        lastActualWakeAt: actualRow.created_at,
+        baselineInitializedAt: baselineRow?.created_at || 0,
+        wakeTimestampKind: 'actual_wake'
+      };
+    }
+    if (baselineRow) {
+      return {
+        lastActualWakeAt: 0,
+        baselineInitializedAt: baselineRow.created_at,
+        wakeTimestampKind: 'baseline_only'
+      };
+    }
+    if ((meta?.last_leisure_wake_at || 0) > 0) {
+      return {
+        lastActualWakeAt: 0,
+        baselineInitializedAt: meta.last_leisure_wake_at,
+        wakeTimestampKind: 'legacy_baseline_or_unverified'
+      };
+    }
+    return {
+      lastActualWakeAt: 0,
+      baselineInitializedAt: 0,
+      wakeTimestampKind: 'never'
+    };
+  }
+
   function recordLeisureRun({
     agentId,
     triggerKind = 'floor',
@@ -696,22 +809,102 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     `).get(start).n;
   }
 
-  const MAX_LEISURE_CHAIN_DEPTH = 2;
+  function normContinuationTopic(s) {
+    return String(s || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  }
+
+  function isSameContinuationTopic(a, b) {
+    const na = normContinuationTopic(a);
+    const nb = normContinuationTopic(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    return guidanceSimilarity(a, b) >= 0.65;
+  }
+
   const scheduleLeisureContinuation = db.transaction(({
     agentId,
     topic,
     note = '',
     afterHours = null,
     dueAt = null,
-    chainDepth = 1,
+    chainDepth = null,
+    activeRunDepth = 0,
+    activeContinuationId = null,
     now = nowMs()
   }) => {
     const cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('continuation topic is required');
-    const depth = Math.max(1, Math.floor(Number(chainDepth) || 1));
-    if (depth > MAX_LEISURE_CHAIN_DEPTH) {
+
+    // Anti-evasion: renaming topic while already inside a max-depth continuation run is blocked.
+    if (Number(activeRunDepth) >= MAX_LEISURE_CHAIN_DEPTH) {
       return { status: 'max_depth_reached', maxDepth: MAX_LEISURE_CHAIN_DEPTH };
     }
+
+    const hasExplicitDepth = chainDepth !== undefined && chainDepth !== null && String(chainDepth).trim() !== '' && Number.isFinite(Number(chainDepth)) && Number(chainDepth) > 0;
+    const explicitDepth = hasExplicitDepth ? Math.floor(Number(chainDepth)) : null;
+    if (explicitDepth !== null && explicitDepth > MAX_LEISURE_CHAIN_DEPTH) {
+      return { status: 'max_depth_reached', maxDepth: MAX_LEISURE_CHAIN_DEPTH };
+    }
+
+    ensureMeta(agentId, now);
+    const pending = db.prepare(`
+      SELECT * FROM leisure_continuations
+      WHERE agent_id = ? AND status = 'pending'
+      ORDER BY due_at ASC
+    `).all(agentId);
+
+    const runningRow = activeContinuationId
+      ? (pending.find((r) => r.id === activeContinuationId) || null)
+      : null;
+    const waitingPending = activeContinuationId
+      ? pending.filter((r) => r.id !== activeContinuationId)
+      : pending;
+
+    const sameWaiting = waitingPending.find((r) => isSameContinuationTopic(r.topic, cleanTopic));
+    let depth = 1;
+    let cancelRowId = null;
+    if (sameWaiting) {
+      // Case A: refining an unexecuted bookmark waiting in queue must NOT burn chain_depth.
+      depth = explicitDepth !== null ? explicitDepth : sameWaiting.chain_depth;
+      if (depth > MAX_LEISURE_CHAIN_DEPTH) {
+        return { status: 'max_depth_reached', maxDepth: MAX_LEISURE_CHAIN_DEPTH };
+      }
+      cancelRowId = sameWaiting.id;
+    } else if (runningRow && isSameContinuationTopic(runningRow.topic, cleanTopic)) {
+      // Case B: scheduling next link for the currently executing continuation; do NOT cancel runningRow.
+      depth = explicitDepth !== null ? explicitDepth : (Number(runningRow.chain_depth) || 1) + 1;
+      if (depth > MAX_LEISURE_CHAIN_DEPTH) {
+        return { status: 'max_depth_reached', maxDepth: MAX_LEISURE_CHAIN_DEPTH };
+      }
+      if (waitingPending.length >= MAX_PENDING_CONTINUATIONS) {
+        return {
+          status: 'queue_full',
+          maxPending: MAX_PENDING_CONTINUATIONS,
+          pending: waitingPending
+        };
+      }
+    } else {
+      // Case C: brand-new bookmark (or follow-up on a recently completed topic within 6h).
+      const recentCompleted = db.prepare(`
+        SELECT * FROM leisure_continuations
+        WHERE agent_id = ? AND status = 'completed' AND COALESCE(completed_at, created_at) >= ?
+        ORDER BY COALESCE(completed_at, created_at) DESC
+        LIMIT 5
+      `).all(agentId, now - 6 * HOUR_MS);
+      const recentSame = recentCompleted.find((r) => isSameContinuationTopic(r.topic, cleanTopic));
+      depth = explicitDepth !== null ? explicitDepth : (recentSame ? recentSame.chain_depth + 1 : 1);
+      if (depth > MAX_LEISURE_CHAIN_DEPTH) {
+        return { status: 'max_depth_reached', maxDepth: MAX_LEISURE_CHAIN_DEPTH };
+      }
+      if (waitingPending.length >= MAX_PENDING_CONTINUATIONS) {
+        return {
+          status: 'queue_full',
+          maxPending: MAX_PENDING_CONTINUATIONS,
+          pending: waitingPending
+        };
+      }
+    }
+
     let resolvedDue = Number.isFinite(Number(dueAt)) && Number(dueAt) > now ? Math.floor(Number(dueAt)) : 0;
     if (!resolvedDue) {
       const hours = Number.isFinite(Number(afterHours)) && Number(afterHours) > 0
@@ -720,12 +913,13 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       resolvedDue = now + Math.round(hours * HOUR_MS);
     }
 
-    ensureMeta(agentId, now);
-    db.prepare(`
-      UPDATE leisure_continuations
-      SET status = 'cancelled', completed_at = ?
-      WHERE agent_id = ? AND status = 'pending'
-    `).run(now, agentId);
+    if (cancelRowId) {
+      db.prepare(`
+        UPDATE leisure_continuations
+        SET status = 'cancelled', completed_at = ?
+        WHERE id = ? AND agent_id = ? AND status = 'pending'
+      `).run(now, cancelRowId, agentId);
+    }
 
     const id = makeId('lct');
     db.prepare(`
@@ -735,9 +929,19 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
     return {
       status: 'scheduled',
+      updatedExisting: Boolean(cancelRowId),
       continuation: db.prepare('SELECT * FROM leisure_continuations WHERE id = ?').get(id)
     };
   });
+
+  function expireStaleContinuations(now = nowMs(), maxOverdueMs = 7 * 24 * HOUR_MS) {
+    const cutoff = now - Math.max(HOUR_MS, Number(maxOverdueMs) || 7 * 24 * HOUR_MS);
+    return db.prepare(`
+      UPDATE leisure_continuations
+      SET status = 'expired', completed_at = ?
+      WHERE status = 'pending' AND due_at <= ?
+    `).run(now, cutoff).changes;
+  }
 
   function listPendingContinuations(agentId = null, { dueBefore = null } = {}) {
     const clauses = ["status = 'pending'"];
@@ -801,7 +1005,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       hasExplicitCoords ? { valence, arousal } : null
     );
     const strength = clamp01(rawStrength, 0.55);
-    const cleanReason = String(reason || '').trim();
+    const cleanReason = String(reason || '').trim().slice(0, 500);
     const normThreadId = threadId || null;
 
     const existing = db.prepare(`
@@ -870,8 +1074,13 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return db.prepare('SELECT * FROM affects WHERE id = ?').get(affectId);
   }
 
-  // --- Facts / Preferences / Boundaries (S3 protected confirmation) ---
+  // --- Facts / Preferences / Boundaries (S3 protected confirmation + P16 multi-value preferences) ---
+  function normFactValue(s) {
+    return String(s || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  }
+
   const setFact = db.transaction(({
+    id: targetId = null,
     agentId,
     category = 'fact',
     key,
@@ -881,23 +1090,60 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     isProtected = false,
     validUntil = null,
     effectiveAt = null,
+    mode = 'auto',
     userConfirmed = false,
     now = nowMs()
   }) => {
-    const cleanKey = String(key || '').trim();
-    const cleanValue = String(value || '').trim();
+    const cleanKey = String(key || '').trim().slice(0, 120);
+    const cleanValue = String(value || '').trim().slice(0, 2000);
     if (!cleanKey || !cleanValue) throw new Error('key and value are required');
-
-    const isCore = category === 'core_identity' || isProtected;
-    const existing = db.prepare(`
-      SELECT * FROM user_facts
-      WHERE agent_id = ? AND category = ? AND key = ? AND scope = ? AND status = 'active'
-      ORDER BY updated_at DESC LIMIT 1
-    `).get(agentId, category, cleanKey, scope);
 
     const normalizedValidUntil = Number.isFinite(validUntil) ? Math.floor(validUntil) : null;
     const normalizedEffectiveAt = Number.isFinite(effectiveAt) ? Math.floor(effectiveAt) : now;
+    const isCore = category === 'core_identity' || isProtected;
     const protectedFlag = isCore ? 1 : 0;
+    const normVal = normFactValue(cleanValue);
+    const cleanMode = ['auto', 'append', 'replace'].includes(String(mode || '').trim()) ? String(mode).trim() : 'auto';
+
+    let existing = null;
+    if (targetId) {
+      existing = db.prepare(`
+        SELECT * FROM user_facts WHERE id = ? AND agent_id = ? AND status = 'active'
+      `).get(targetId, agentId) || null;
+    } else if (normalizedValidUntil !== null) {
+      // Temporary states/restrictions only compare/update active temporary rows; never supersede permanent facts.
+      const tempRows = db.prepare(`
+        SELECT * FROM user_facts
+        WHERE agent_id = ? AND category = ? AND key = ? AND scope = ? AND status = 'active' AND valid_until IS NOT NULL
+        ORDER BY updated_at DESC
+      `).all(agentId, category, cleanKey, scope);
+      const exactTemp = tempRows.find((r) => normFactValue(r.value) === normVal);
+      if (exactTemp) {
+        existing = exactTemp;
+      } else if (cleanMode === 'replace' && tempRows.length > 0) {
+        existing = tempRows[0];
+      }
+    } else if (category === 'preference') {
+      // Permanent preferences coexist by default (key + normalized value), unless explicitly replaced or singleton key.
+      const permRows = db.prepare(`
+        SELECT * FROM user_facts
+        WHERE agent_id = ? AND category = 'preference' AND key = ? AND scope = ? AND status = 'active' AND valid_until IS NULL
+        ORDER BY updated_at DESC
+      `).all(agentId, cleanKey, scope);
+      const exactPerm = permRows.find((r) => normFactValue(r.value) === normVal);
+      if (exactPerm) {
+        existing = exactPerm;
+      } else if (cleanMode === 'replace' || (cleanMode === 'auto' && isSingletonPreferenceKey(cleanKey, cleanValue))) {
+        existing = permRows[0] || null;
+      }
+    } else {
+      // Non-preference permanent facts (fact / relationship / boundary / core_identity) stay single-valued per key+scope.
+      existing = db.prepare(`
+        SELECT * FROM user_facts
+        WHERE agent_id = ? AND category = ? AND key = ? AND scope = ? AND status = 'active' AND valid_until IS NULL
+        ORDER BY updated_at DESC LIMIT 1
+      `).get(agentId, category, cleanKey, scope) || null;
+    }
 
     if (existing && (existing.protected === 1 || category === 'core_identity') && !userConfirmed) {
       return { status: 'pending_confirmation', existing, proposedValue: cleanValue };
@@ -938,18 +1184,40 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     };
   });
 
-  function revokeFact(agentId, { id, category, key, scope, userConfirmed = false, now = nowMs() }) {
+  function revokeFact(agentId, { id, category, key, value, scope, userConfirmed = false, now = nowMs() }) {
     let target = null;
     if (id) {
       target = db.prepare("SELECT * FROM user_facts WHERE id = ? AND agent_id = ? AND status = 'active'").get(id, agentId);
     } else if (key) {
-      const sql = scope
-        ? "SELECT * FROM user_facts WHERE agent_id = ? AND key = ? AND scope = ? AND status = 'active' ORDER BY updated_at DESC LIMIT 1"
-        : "SELECT * FROM user_facts WHERE agent_id = ? AND key = ? AND status = 'active' ORDER BY updated_at DESC LIMIT 1";
-      target = scope ? db.prepare(sql).get(agentId, key, scope) : db.prepare(sql).get(agentId, key);
-      if (!target && category) {
-        target = db.prepare("SELECT * FROM user_facts WHERE agent_id = ? AND category = ? AND key = ? AND status = 'active' LIMIT 1")
-          .get(agentId, category, key);
+      const clauses = ['agent_id = ?', 'key = ?', "status = 'active'"];
+      const params = [agentId, String(key).trim()];
+      if (category) {
+        clauses.push('category = ?');
+        params.push(String(category).trim());
+      }
+      if (scope) {
+        clauses.push('scope = ?');
+        params.push(String(scope).trim());
+      }
+      const candidates = db.prepare(
+        `SELECT * FROM user_facts WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`
+      ).all(...params);
+      if (value !== undefined && value !== null) {
+        const targetNorm = normFactValue(value);
+        if (!targetNorm) return { status: 'not_found' };
+        target = candidates.find((r) => normFactValue(r.value) === targetNorm) || null;
+        if (!target) {
+          const partialMatches = candidates.filter((r) => {
+            const rv = normFactValue(r.value);
+            if (!rv) return false;
+            return (targetNorm.length >= 1 && rv.includes(targetNorm)) || (rv.length >= 2 && targetNorm.includes(rv));
+          });
+          if (partialMatches.length === 1) {
+            target = partialMatches[0];
+          }
+        }
+      } else {
+        target = candidates[0] || null;
       }
     }
     if (!target) return { status: 'not_found' };
@@ -983,24 +1251,37 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       ORDER BY (valid_until IS NOT NULL) DESC, (scope = ?) DESC, updated_at DESC
     `).all(agentId, now, scene);
 
-    // Temporary / scene-specific entries override global entries sharing the same key.
+    // Keep temporary restrictions, coexisting permanent preferences, and scene-specific overrides separate.
     const seen = new Set();
     const selected = [];
     for (const row of rows) {
       if (row.scope !== 'global' && row.scope !== scene) continue;
-      if (seen.has(row.key)) continue;
-      seen.add(row.key);
+      const sig = row.valid_until !== null
+        ? `temp::${row.category}::${row.key}::${normFactValue(row.value)}`
+        : row.category === 'preference' && !isSingletonPreferenceKey(row.key, row.value)
+          ? `pref::${row.key}::${normFactValue(row.value)}`
+          : `single::${row.category}::${row.key}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
       selected.push(row);
     }
     return selected;
   }
 
-  function listInactiveFacts(agentId) {
+  function listInactiveFacts(agentId, { limit = 500 } = {}) {
+    if (limit !== undefined && Number(limit) <= 0) {
+      return db.prepare(`
+        SELECT * FROM user_facts
+        WHERE agent_id = ? AND status IN ('revoked', 'superseded') AND category != 'boundary'
+        ORDER BY updated_at DESC
+      `).all(agentId);
+    }
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || 500)));
     return db.prepare(`
       SELECT * FROM user_facts
       WHERE agent_id = ? AND status IN ('revoked', 'superseded') AND category != 'boundary'
-      ORDER BY updated_at DESC LIMIT 50
-    `).all(agentId);
+      ORDER BY updated_at DESC LIMIT ?
+    `).all(agentId, safeLimit);
   }
 
   // --- Threads & Shared Events ---
@@ -1020,7 +1301,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     expireDays = 30,
     now = nowMs()
   }) {
-    const cleanTitle = String(title || '').trim();
+    const cleanTitle = String(title || '').trim().slice(0, 200);
     if (!cleanTitle) throw new Error('thread title is required');
     const id = makeId('thr');
     const parsedHours = parseOptionalHours(followUpAfterHours);
@@ -1031,15 +1312,15 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     db.prepare(`
       INSERT INTO threads(id, agent_id, conversation_id, title, summary, kind, status, follow_up_after, expires_at, mention_count, last_mentioned_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, 0, 0, ?, ?)
-    `).run(id, agentId, conversationId, cleanTitle, String(summary || '').trim(), kind, followUpAfter, expiresAt, now, now);
+    `).run(id, agentId, conversationId, cleanTitle, String(summary || '').trim().slice(0, 2000), kind, followUpAfter, expiresAt, now, now);
     return db.prepare('SELECT * FROM threads WHERE id = ?').get(id);
   }
 
   function updateThread(agentId, threadId, updates = {}, now = nowMs()) {
     const row = db.prepare('SELECT * FROM threads WHERE id = ? AND agent_id = ?').get(threadId, agentId);
     if (!row) return null;
-    const nextTitle = updates.title !== undefined ? String(updates.title).trim() : row.title;
-    const nextSummary = updates.summary !== undefined ? String(updates.summary).trim() : row.summary;
+    const nextTitle = updates.title !== undefined ? String(updates.title).trim().slice(0, 200) : row.title;
+    const nextSummary = updates.summary !== undefined ? String(updates.summary).trim().slice(0, 2000) : row.summary;
     const parsedUpdateHours = updates.followUpAfterHours !== undefined
       ? parseOptionalHours(updates.followUpAfterHours)
       : undefined;
@@ -1113,11 +1394,17 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
   // --- Pills (S2 single-turn burn-after-reading) ---
   function addPill(agentId, text, source = 'user', now = nowMs()) {
-    const clean = String(text || '').trim();
+    const clean = String(text || '').trim().slice(0, 1000);
     if (!clean) throw new Error('pill text is required');
     const id = makeId('pill');
     db.prepare('INSERT INTO pills(id, agent_id, text, source, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)')
       .run(id, agentId, clean, source, now);
+    db.prepare(`
+      DELETE FROM pills
+      WHERE agent_id = ? AND consumed_at IS NULL AND id NOT IN (
+        SELECT id FROM pills WHERE agent_id = ? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 20
+      )
+    `).run(agentId, agentId);
     return db.prepare('SELECT * FROM pills WHERE id = ?').get(id);
   }
 
@@ -1166,10 +1453,38 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return joined.length > 400 ? `${joined.slice(0, 399)}…` : joined;
   }
 
-  function supportExperience(agentId, expId, { evidenceNote = '', minIntervalMs = 2 * HOUR_MS, now = nowMs() } = {}) {
+  function supportExperience(agentId, expId, { evidenceNote = '', sourceKey = '', minIntervalMs = 2 * HOUR_MS, now = nowMs() } = {}) {
     const row = db.prepare('SELECT * FROM experiences WHERE id = ? AND agent_id = ?').get(expId, agentId);
     if (!row || row.status === 'retired') return null;
-    const nextNote = appendEvidenceNote(row.evidence_note, evidenceNote);
+
+    const cleanSourceKey = String(sourceKey || '').trim();
+    const existingTokens = extractSourceTokens(row.evidence_note);
+    if (cleanSourceKey && existingTokens.has(cleanSourceKey)) {
+      return {
+        experience: row,
+        incremented: false,
+        reason: 'duplicate_source'
+      };
+    }
+
+    if (evidenceNote && isSameEventEvidence(row.evidence_note, evidenceNote)) {
+      const tagged = cleanSourceKey ? attachSourceToken(evidenceNote, cleanSourceKey) : evidenceNote;
+      const mergedNote = cleanSourceKey && !row.evidence_note.includes(`[src:${cleanSourceKey}]`)
+        ? appendEvidenceNote(row.evidence_note, `[src:${cleanSourceKey}]`)
+        : appendEvidenceNote(row.evidence_note, tagged);
+      if (mergedNote !== row.evidence_note && cleanSourceKey) {
+        db.prepare('UPDATE experiences SET evidence_note = ? WHERE id = ? AND agent_id = ?')
+          .run(appendEvidenceNote(row.evidence_note, `[src:${cleanSourceKey}]`), expId, agentId);
+      }
+      return {
+        experience: db.prepare('SELECT * FROM experiences WHERE id = ?').get(expId),
+        incremented: false,
+        reason: 'duplicate_event'
+      };
+    }
+
+    const taggedNote = attachSourceToken(evidenceNote, cleanSourceKey);
+    const nextNote = appendEvidenceNote(row.evidence_note, taggedNote);
     if (minIntervalMs > 0 && now - row.updated_at < minIntervalMs) {
       if (nextNote !== row.evidence_note) {
         db.prepare('UPDATE experiences SET evidence_note = ? WHERE id = ? AND agent_id = ?')
@@ -1177,7 +1492,8 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       }
       return {
         experience: db.prepare('SELECT * FROM experiences WHERE id = ?').get(expId),
-        incremented: false
+        incremented: false,
+        reason: 'cooldown'
       };
     }
     db.prepare(`
@@ -1190,24 +1506,52 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     };
   }
 
-  function addExperience({ agentId, scene = 'global', triggerCue = '', guidance, evidenceNote = '', status = 'trial', minSupportIntervalMs = 2 * HOUR_MS, now = nowMs() }) {
-    const cleanGuidance = String(guidance || '').trim();
+  function addExperience({
+    agentId,
+    scene = 'global',
+    triggerCue = '',
+    guidance,
+    evidenceNote = '',
+    sourceKey = '',
+    status = 'trial',
+    enforceAdmission = false,
+    minSupportIntervalMs = 2 * HOUR_MS,
+    now = nowMs()
+  }) {
+    const cleanGuidance = String(guidance || '').trim().slice(0, 1000);
     if (!cleanGuidance) throw new Error('experience guidance is required');
+    if (enforceAdmission) {
+      const check = assessExperienceAdmission({ scene, triggerCue, guidance: cleanGuidance });
+      if (!check.allowed) {
+        return { rejected: true, reason: check.reason };
+      }
+    }
+    const cleanCue = String(triggerCue || '').trim().slice(0, 200);
     const existing = db.prepare("SELECT * FROM experiences WHERE agent_id = ? AND status IN ('active', 'trial') ORDER BY updated_at DESC").all(agentId);
-    const matched = existing.find((row) => guidanceSimilarity(row.behavior_guidance, cleanGuidance) >= 0.75);
+    const matched = existing.find((row) => {
+      if (guidanceSimilarity(row.behavior_guidance, cleanGuidance) < 0.75) return false;
+      const sceneOk = row.scene === scene || row.scene === 'global' || scene === 'global';
+      if (!sceneOk) return false;
+      if (row.trigger_cue && cleanCue && guidanceSimilarity(row.trigger_cue, cleanCue) < 0.35) {
+        return false;
+      }
+      return true;
+    });
     if (matched) {
       const supported = supportExperience(agentId, matched.id, {
-        evidenceNote,
+        evidenceNote: String(evidenceNote || '').slice(0, 1000),
+        sourceKey,
         minIntervalMs: minSupportIntervalMs,
         now
       });
       return supported.experience;
     }
     const id = makeId('exp');
+    const storedNote = attachSourceToken(String(evidenceNote || '').slice(0, 1000), sourceKey).slice(0, 1200);
     db.prepare(`
       INSERT INTO experiences(id, agent_id, scene, trigger_cue, behavior_guidance, evidence_note, counter_note, status, support_count, revision, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, '', ?, 1, 1, ?, ?)
-    `).run(id, agentId, scene, String(triggerCue || '').trim(), cleanGuidance, String(evidenceNote || '').trim(), status, now, now);
+    `).run(id, agentId, scene, cleanCue, cleanGuidance, storedNote, status, now, now);
     return db.prepare('SELECT * FROM experiences WHERE id = ?').get(id);
   }
 
@@ -1239,6 +1583,18 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return db.prepare('SELECT * FROM experiences WHERE id = ?').get(expId);
   }
 
+  function restoreExperience(agentId, expId, note = '', now = nowMs()) {
+    const row = db.prepare('SELECT * FROM experiences WHERE id = ? AND agent_id = ?').get(expId, agentId);
+    if (!row || row.status !== 'retired') return null;
+    const nextStatus = row.support_count >= 2 ? 'active' : 'trial';
+    const nextNote = note ? appendEvidenceNote(row.evidence_note, note) : row.evidence_note;
+    db.prepare(`
+      UPDATE experiences SET status = ?, counter_note = '', evidence_note = ?, revision = revision + 1, updated_at = ?
+      WHERE id = ? AND agent_id = ?
+    `).run(nextStatus, nextNote, now, expId, agentId);
+    return db.prepare('SELECT * FROM experiences WHERE id = ?').get(expId);
+  }
+
   function listExperiences(agentId, { statuses = ['active', 'trial'] } = {}) {
     const placeholders = statuses.map(() => '?').join(',');
     return db.prepare(`
@@ -1250,7 +1606,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
   // --- Interests & Works (R4) ---
   function addInterest({ agentId, topic, question = '', origin = 'self', progressNote = '', nextStep = '', now = nowMs() }) {
-    const cleanTopic = String(topic || '').trim();
+    const cleanTopic = String(topic || '').trim().slice(0, 160);
     if (!cleanTopic) throw new Error('interest topic is required');
     const activeCount = db.prepare("SELECT COUNT(*) AS n FROM interests WHERE agent_id = ? AND status = 'active'").get(agentId).n;
     if (activeCount >= MAX_ACTIVE_INTERESTS) {
@@ -1260,7 +1616,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     db.prepare(`
       INSERT INTO interests(id, agent_id, topic, question, origin, status, progress_note, next_step, last_explored_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
-    `).run(id, agentId, cleanTopic, String(question || '').trim(), origin, String(progressNote || '').trim(), String(nextStep || '').trim(), now, now, now);
+    `).run(id, agentId, cleanTopic, String(question || '').trim().slice(0, 1000), origin, String(progressNote || '').trim().slice(0, 1000), String(nextStep || '').trim().slice(0, 1000), now, now, now);
     return { status: 'created', interest: db.prepare('SELECT * FROM interests WHERE id = ?').get(id) };
   }
 
@@ -1280,9 +1636,9 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       WHERE id = ? AND agent_id = ?
     `).run(
       nextStatus,
-      updates.progressNote !== undefined ? String(updates.progressNote).trim() : row.progress_note,
-      updates.nextStep !== undefined ? String(updates.nextStep).trim() : row.next_step,
-      updates.question !== undefined ? String(updates.question).trim() : row.question,
+      updates.progressNote !== undefined ? String(updates.progressNote).trim().slice(0, 1000) : row.progress_note,
+      updates.nextStep !== undefined ? String(updates.nextStep).trim().slice(0, 1000) : row.next_step,
+      updates.question !== undefined ? String(updates.question).trim().slice(0, 1000) : row.question,
       updates.progressNote !== undefined ? now : row.last_explored_at,
       now, interestId, agentId
     );
@@ -1297,18 +1653,35 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
   const VALID_WORK_STAGES = new Set(['idea', 'draft', 'completed']);
   const VALID_WORK_ORIGINS = new Set(['original', 'collection']);
 
-  function verifyWorkArtifact({ artifactPath = '', contentText = '', originKind = 'original', explicitVerified } = {}) {
+  const TEXT_WORK_EXT_RE = /\.(?:md|txt|html|svg|json|csv|css)$/i;
+
+  function verifyWorkArtifact({ artifactPath = '', contentText = '', summary = '', kind = 'note', originKind = 'original', explicitVerified } = {}) {
     if (typeof explicitVerified === 'boolean') return explicitVerified ? 1 : 0;
     const cleanContent = String(contentText || '').trim();
-    if (cleanContent.length > 0) return 1;
     const cleanPath = String(artifactPath || '').trim();
-    if (!cleanPath) return 0;
-    if (originKind === 'collection' && /^https?:\/\//i.test(cleanPath)) return 1;
-    try {
-      if (path.isAbsolute(cleanPath) && fs.existsSync(cleanPath)) return 1;
-    } catch {
+    const cleanSummary = String(summary || '').trim();
+    if (cleanPath) {
+      if (originKind === 'collection' && /^https?:\/\//i.test(cleanPath)) return 1;
+      if (/^(?:\\\\|\/\/)/.test(cleanPath) || isWindowsReservedName(cleanPath)) return 0;
+      if (path.isAbsolute(cleanPath)) {
+        if (!isAllowedLocalArtifactPath(cleanPath)) return 0;
+        try {
+          if (!fs.existsSync(cleanPath)) return 0;
+          const st = fs.statSync(cleanPath);
+          if (!st.isFile() || st.size <= 0) return 0;
+          if (TEXT_WORK_EXT_RE.test(cleanPath) && st.size <= 256) {
+            return fs.readFileSync(cleanPath, 'utf8').trim().length > 0 ? 1 : 0;
+          }
+          return 1;
+        } catch {
+          return 0;
+        }
+      }
+      if (cleanContent.length > 0) return 1;
       return 0;
     }
+    if (cleanContent.length > 0) return 1;
+    if ((!kind || kind === 'note') && cleanSummary.length > 0) return 1;
     return 0;
   }
 
@@ -1323,37 +1696,43 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     stage = 'completed',
     originKind = 'original',
     contentText = '',
+    sharePolicy = 'normal',
     verified,
     now = nowMs()
   }) {
-    const cleanTitle = String(title || '').trim();
+    const cleanTitle = String(title || '').trim().slice(0, 200);
     if (!cleanTitle) throw new Error('work title is required');
     const cleanStage = VALID_WORK_STAGES.has(String(stage || '').trim()) ? String(stage).trim() : 'completed';
     const cleanOrigin = VALID_WORK_ORIGINS.has(String(originKind || '').trim()) ? String(originKind).trim() : 'original';
-    const cleanPath = String(artifactPath || '').trim();
-    const cleanContent = String(contentText || '').trim();
+    const cleanPath = String(artifactPath || '').trim().slice(0, 520);
+    const cleanContent = String(contentText || '').trim().slice(0, 65536);
+    const cleanSummary = String(summary || '').trim().slice(0, 2000);
     const verifiedFlag = verifyWorkArtifact({
       artifactPath: cleanPath,
       contentText: cleanContent,
+      summary: cleanSummary,
+      kind,
       originKind: cleanOrigin,
       explicitVerified: verified
     });
+    const policy = String(sharePolicy || 'normal').trim().toLowerCase();
+    const initialSharedAt = policy === 'private' || policy === 'only_self' ? -1 : null;
     const id = makeId('wrk');
     db.prepare(`
       INSERT INTO works(id, agent_id, interest_id, title, kind, artifact_path, summary, version, status, stage, origin_kind, content_text, verified, shared_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?)
-    `).run(id, agentId, interestId || null, cleanTitle, kind, cleanPath, String(summary || '').trim(), Math.max(1, Number(version) || 1), cleanStage, cleanOrigin, cleanContent, verifiedFlag, now, now);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, agentId, interestId || null, cleanTitle, kind, cleanPath, cleanSummary, Math.max(1, Number(version) || 1), cleanStage, cleanOrigin, cleanContent, verifiedFlag, initialSharedAt, now, now);
     return db.prepare('SELECT * FROM works WHERE id = ?').get(id);
   }
 
   function updateWork(agentId, workId, updates = {}, now = nowMs()) {
     const row = db.prepare('SELECT * FROM works WHERE id = ? AND agent_id = ?').get(workId, agentId);
     if (!row) return null;
-    const nextTitle = updates.title !== undefined ? String(updates.title).trim() || row.title : row.title;
+    const nextTitle = updates.title !== undefined ? (String(updates.title).trim().slice(0, 200) || row.title) : row.title;
     const nextKind = updates.kind !== undefined ? String(updates.kind).trim() || row.kind : row.kind;
-    const nextPath = updates.artifactPath !== undefined ? String(updates.artifactPath).trim() : row.artifact_path;
-    const nextSummary = updates.summary !== undefined ? String(updates.summary).trim() : row.summary;
-    const nextContent = updates.contentText !== undefined ? String(updates.contentText).trim() : row.content_text;
+    const nextPath = updates.artifactPath !== undefined ? String(updates.artifactPath).trim().slice(0, 520) : row.artifact_path;
+    const nextSummary = updates.summary !== undefined ? String(updates.summary).trim().slice(0, 2000) : row.summary;
+    const nextContent = updates.contentText !== undefined ? String(updates.contentText).trim().slice(0, 65536) : row.content_text;
     const nextStage = updates.stage !== undefined && VALID_WORK_STAGES.has(String(updates.stage).trim())
       ? String(updates.stage).trim()
       : row.stage;
@@ -1364,15 +1743,47 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     const nextVerified = verifyWorkArtifact({
       artifactPath: nextPath,
       contentText: nextContent,
+      summary: nextSummary,
+      kind: nextKind,
       originKind: nextOrigin,
       explicitVerified: updates.verified
     });
+    let nextSharedAt = row.shared_at;
+    if (updates.sharePolicy !== undefined) {
+      const policy = String(updates.sharePolicy || 'normal').trim().toLowerCase();
+      if (policy === 'private' || policy === 'only_self') {
+        if (nextSharedAt === null) nextSharedAt = -1;
+      } else if (policy === 'normal' && nextSharedAt === -1) {
+        nextSharedAt = null;
+      }
+    }
+    if (nextVersion > row.version && row.shared_at > 0 && updates.resetShareOnNewVersion === true) {
+      nextSharedAt = null;
+    }
     db.prepare(`
       UPDATE works
-      SET title = ?, kind = ?, artifact_path = ?, summary = ?, content_text = ?, stage = ?, origin_kind = ?, version = ?, verified = ?, updated_at = ?
+      SET title = ?, kind = ?, artifact_path = ?, summary = ?, content_text = ?, stage = ?, origin_kind = ?, version = ?, verified = ?, shared_at = ?, updated_at = ?
       WHERE id = ? AND agent_id = ?
-    `).run(nextTitle, nextKind, nextPath, nextSummary, nextContent, nextStage, nextOrigin, nextVersion, nextVerified, now, workId, agentId);
+    `).run(nextTitle, nextKind, nextPath, nextSummary, nextContent, nextStage, nextOrigin, nextVersion, nextVerified, nextSharedAt, now, workId, agentId);
     return db.prepare('SELECT * FROM works WHERE id = ?').get(workId);
+  }
+
+  function reverifyWork(agentId, workId, now = nowMs()) {
+    const row = db.prepare('SELECT * FROM works WHERE id = ? AND agent_id = ?').get(workId, agentId);
+    if (!row) return null;
+    const nextVerified = verifyWorkArtifact({
+      artifactPath: row.artifact_path,
+      contentText: row.content_text,
+      summary: row.summary,
+      kind: row.kind,
+      originKind: row.origin_kind
+    });
+    if (nextVerified !== row.verified) {
+      db.prepare('UPDATE works SET verified = ?, updated_at = ? WHERE id = ? AND agent_id = ?')
+        .run(nextVerified, now, workId, agentId);
+      return db.prepare('SELECT * FROM works WHERE id = ?').get(workId);
+    }
+    return row;
   }
 
   function withdrawWork(agentId, workId, now = nowMs()) {
@@ -1380,8 +1791,16 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     return res.changes > 0 ? db.prepare('SELECT * FROM works WHERE id = ?').get(workId) : null;
   }
 
-  function markWorkShared(agentId, workId, now = nowMs()) {
+  function markWorkShared(agentId, workId, now = nowMs(), { expectedVersion = null } = {}) {
+    const row = db.prepare('SELECT * FROM works WHERE id = ? AND agent_id = ?').get(workId, agentId);
+    if (!row || row.status !== 'active' || row.stage !== 'completed' || row.origin_kind !== 'original' || row.shared_at === -1) {
+      return { marked: false, reason: 'ineligible_state' };
+    }
+    if (expectedVersion !== null && expectedVersion !== undefined && Number(row.version) !== Number(expectedVersion)) {
+      return { marked: false, reason: 'version_changed_mid_flight' };
+    }
     db.prepare('UPDATE works SET shared_at = ?, updated_at = ? WHERE id = ? AND agent_id = ?').run(now, now, workId, agentId);
+    return { marked: true, work: db.prepare('SELECT * FROM works WHERE id = ?').get(workId) };
   }
 
   function listWorks(agentId, { includeWithdrawn = false, unsharedOnly = false, shareableOnly = false } = {}) {
@@ -1391,11 +1810,12 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     if (shareableOnly) {
       clauses.push("stage = 'completed'");
       clauses.push("origin_kind = 'original'");
+      clauses.push('verified = 1');
     }
     return db.prepare(`SELECT * FROM works WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`).all(agentId);
   }
 
-  // --- Proactive Log & Budget (R5) ---
+  // --- Proactive Log & Budget (R5 / P11 / P13) ---
   function reserveProactive({ agentId, kind, dedupKey, refId = null, summary = '', now = nowMs() }) {
     try {
       const id = makeId('pro');
@@ -1412,16 +1832,25 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     }
   }
 
-  function finishProactive(id, status, now = nowMs()) {
-    const sentAt = status === 'sent' ? now : null;
-    db.prepare('UPDATE proactive_log SET status = ?, sent_at = COALESCE(?, sent_at) WHERE id = ?').run(status, sentAt, id);
-    if (status === 'sent') {
-      const row = db.prepare('SELECT agent_id FROM proactive_log WHERE id = ?').get(id);
-      if (row) {
-        ensureMeta(row.agent_id, now);
-        db.prepare('UPDATE agent_meta SET last_proactive_at = MAX(last_proactive_at, ?), updated_at = ? WHERE agent_id = ?')
-          .run(now, now, row.agent_id);
-      }
+  function finishProactive(id, status, now = nowMs(), metaPatch = {}) {
+    const validStatuses = new Set(['reserved', 'sent', 'skipped', 'deferred', 'failed', 'unknown', 'expired', 'simulated']);
+    const safeStatus = validStatuses.has(String(status || '')) ? String(status) : 'unknown';
+    const sentAt = safeStatus === 'sent' ? now : null;
+    const rowBefore = db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id);
+    if (!rowBefore) return;
+    const tags = [];
+    if (metaPatch?.topicId) tags.push(`[topic:${String(metaPatch.topicId).trim()}]`);
+    if (metaPatch?.recordId) tags.push(`[tcr:${String(metaPatch.recordId).trim()}]`);
+    if (metaPatch?.error) tags.push(`[err:${String(metaPatch.error).trim().slice(0, 120)}]`);
+    const nextSummary = tags.length > 0
+      ? `${String(rowBefore.summary || '').trim()} ${tags.join(' ')}`.trim().slice(0, 500)
+      : rowBefore.summary;
+    db.prepare('UPDATE proactive_log SET status = ?, sent_at = COALESCE(?, sent_at), summary = ? WHERE id = ?')
+      .run(safeStatus, sentAt, nextSummary, id);
+    if (safeStatus === 'sent') {
+      ensureMeta(rowBefore.agent_id, now);
+      db.prepare('UPDATE agent_meta SET last_proactive_at = MAX(last_proactive_at, ?), updated_at = ? WHERE agent_id = ?')
+        .run(now, now, rowBefore.agent_id);
     }
   }
 
@@ -1432,6 +1861,32 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
       SET status = 'expired'
       WHERE status = 'reserved' AND created_at <= ?
     `).run(cutoff).changes;
+  }
+
+  function getProactiveDedupInfo(dedupKey) {
+    if (!dedupKey) return null;
+    return db.prepare('SELECT id, status, created_at, sent_at, summary, ref_id FROM proactive_log WHERE dedup_key = ? LIMIT 1')
+      .get(String(dedupKey)) || null;
+  }
+
+  function hasUnresolvedProactiveForRef(agentId, kind, refId, { excludeId = null } = {}) {
+    if (!agentId || !refId) return false;
+    if (excludeId) {
+      return Boolean(
+        db.prepare(`
+          SELECT 1 FROM proactive_log
+          WHERE agent_id = ? AND kind = ? AND ref_id = ? AND id != ? AND status IN ('reserved', 'sent', 'unknown')
+          LIMIT 1
+        `).get(agentId, kind, String(refId), String(excludeId))
+      );
+    }
+    return Boolean(
+      db.prepare(`
+        SELECT 1 FROM proactive_log
+        WHERE agent_id = ? AND kind = ? AND ref_id = ? AND status IN ('reserved', 'sent', 'unknown')
+        LIMIT 1
+      `).get(agentId, kind, String(refId))
+    );
   }
 
   function hasProactiveDedup(dedupKey) {
@@ -1445,7 +1900,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     const start = dayStartMs(now);
     return db.prepare(`
       SELECT COUNT(*) AS n FROM proactive_log
-      WHERE created_at >= ? AND status IN ('reserved', 'sent', 'simulated')
+      WHERE created_at >= ? AND status IN ('reserved', 'sent', 'simulated', 'unknown')
     `).get(start).n;
   }
 
@@ -1455,7 +1910,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
   // --- Milestones (rare meaningful dates) ---
   function addMilestone({ agentId, title, note = '', eventDate, remindBeforeDays = 3, annual = false, now = nowMs() }) {
-    const cleanTitle = String(title || '').trim();
+    const cleanTitle = String(title || '').trim().slice(0, 160);
     const cleanDate = String(eventDate || '').trim();
     if (!cleanTitle || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
       throw new Error('milestone title and YYYY-MM-DD eventDate are required');
@@ -1465,7 +1920,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     db.prepare(`
       INSERT INTO milestones(id, agent_id, title, note, event_date, remind_before_days, annual, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-    `).run(id, agentId, cleanTitle, String(note || '').trim(), cleanDate, days, annual ? 1 : 0, now, now);
+    `).run(id, agentId, cleanTitle, String(note || '').trim().slice(0, 600), cleanDate, days, annual ? 1 : 0, now, now);
     return db.prepare('SELECT * FROM milestones WHERE id = ?').get(id);
   }
 
@@ -1567,7 +2022,15 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
   // --- Metabolism Proposals (self-maintenance queue) ---
   function addMetabolismProposal({ agentId, kind, targetIds = [], summary, proposed = {}, requiresApproval = true, now = nowMs() }) {
-    const cleanSummary = String(summary || '').trim();
+    const cleanSummary = String(summary || '').trim().slice(0, 600);
+    const proposedStr = (() => {
+      try {
+        const s = JSON.stringify(proposed);
+        return s.length <= 8000 ? s : '{}';
+      } catch {
+        return '{}';
+      }
+    })();
     const targetJson = JSON.stringify(targetIds);
     const dup = targetIds.length > 0
       ? db.prepare(`
@@ -1586,7 +2049,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     db.prepare(`
       INSERT INTO metabolism_proposals(id, agent_id, kind, target_ids, summary, proposed_json, requires_approval, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-    `).run(id, agentId, kind, targetJson, cleanSummary, JSON.stringify(proposed), requiresApproval ? 1 : 0, now, now);
+    `).run(id, agentId, kind, targetJson, cleanSummary, proposedStr, requiresApproval ? 1 : 0, now, now);
     return db.prepare('SELECT * FROM metabolism_proposals WHERE id = ?').get(id);
   }
 
@@ -1687,7 +2150,12 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
   return {
     db,
-    close: () => db.close(),
+    close: () => {
+      if (filename !== ':memory:') {
+        try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* ignore busy readers */ }
+      }
+      db.close();
+    },
     getMeta,
     ensureMeta,
     recordUserTurn,
@@ -1700,10 +2168,13 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     updateAgentLeisureSettings,
     markLeisureActivity,
     markLeisureWake,
+    markLeisureBaseline,
+    getLeisureWakeSummary,
     recordLeisureRun,
     listLeisureLogs,
     countGlobalLeisureToday,
     scheduleLeisureContinuation,
+    expireStaleContinuations,
     listPendingContinuations,
     completeContinuation,
     cancelLeisureContinuation,
@@ -1729,12 +2200,14 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     supportExperience,
     promoteExperience,
     retireExperience,
+    restoreExperience,
     listExperiences,
     addInterest,
     updateInterest,
     listInterests,
     addWork,
     updateWork,
+    reverifyWork,
     verifyWorkArtifact,
     withdrawWork,
     markWorkShared,
@@ -1742,6 +2215,8 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
     reserveProactive,
     finishProactive,
     expireStaleProactive,
+    getProactiveDedupInfo,
+    hasUnresolvedProactiveForRef,
     hasProactiveDedup,
     countGlobalProactiveToday,
     addMilestone,
@@ -1764,7 +2239,11 @@ function openSoulDb(filename = ':memory:', { clock = Date.now } = {}) {
 
 module.exports = {
   APP_ID,
+  LEGACY_APP_ID,
   SCHEMA_VERSION,
   MAX_ACTIVE_INTERESTS,
+  MAX_PENDING_CONTINUATIONS,
+  MAX_LEISURE_CHAIN_DEPTH,
+  isSingletonPreferenceKey,
   openSoulDb
 };

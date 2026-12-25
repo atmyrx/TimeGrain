@@ -331,8 +331,8 @@ test('admin routes support candidates, onboard, config persistence, and leisure 
     assert.equal(ob.status, 'success');
     assert.equal(ob.slotInserted, true);
     assert.equal(ob.enabledUpdated, true);
-    assert.match(fs.readFileSync(path.join(agentDir, '测试员.txt'), 'utf8'), /\{\{AgentSoul::测试员\}\}/);
-    assert.match(fs.readFileSync(envPath, 'utf8'), /AGENTSOUL_ENABLED_AGENTS=慈珩,测试员/);
+    assert.match(fs.readFileSync(path.join(agentDir, '测试员.txt'), 'utf8'), /\{\{TimeGrain::测试员\}\}/);
+    assert.match(fs.readFileSync(envPath, 'utf8'), /TIMEGRAIN_ENABLED_AGENTS=慈珩,测试员/);
 
     const save = await reqJson('POST', '/admin_api/agent-soul-v8/config', {
       config: { AGENTSOUL_CONTEXT_BUDGET: '1300', AGENTSOUL_LEISURE_FLOOR_HOURS: '72' }
@@ -341,8 +341,8 @@ test('admin routes support candidates, onboard, config persistence, and leisure 
     assert.equal(save.liveApplied, true);
     const envContent = fs.readFileSync(envPath, 'utf8');
     assert.match(envContent, /# 注释行保留/);
-    assert.match(envContent, /AGENTSOUL_CONTEXT_BUDGET=1300/);
-    assert.match(envContent, /AGENTSOUL_LEISURE_FLOOR_HOURS=72/);
+    assert.match(envContent, /TIMEGRAIN_CONTEXT_BUDGET=1300/);
+    assert.match(envContent, /TIMEGRAIN_LEISURE_FLOOR_HOURS=72/);
     assert.equal(plugin.inspect().config.budget, 1300);
 
     const dry = await reqJson('POST', '/admin_api/agent-soul-v8/agent/%E6%B5%8B%E8%AF%95%E5%91%98/leisure/run', { dryRun: true });

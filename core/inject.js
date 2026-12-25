@@ -1,7 +1,7 @@
 'use strict';
 
-const SLOT = '{' + '{AgentSoul}' + '}';
-const SLOT_REGEX = /(?:\{\{AgentSoul(?:::\s*([^\}\r\n]+?))?\}\}|\[\[AgentSoul::\s*([^\]\r\n]+?)\]\])/g;
+const SLOT = '{' + '{TimeGrain}' + '}';
+const SLOT_REGEX = /(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*([^\}\r\n]+?))?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*([^\]\r\n]+?)\]\])/g;
 
 function cloneObject(source, updates) {
   const descriptors = Object.getOwnPropertyDescriptors(source);
@@ -33,7 +33,7 @@ function cloneArray(source, replacements) {
 }
 
 function sanitizeSlotLiterals(text) {
-  if (typeof text !== 'string' || !text.includes('AgentSoul')) return text;
+  if (typeof text !== 'string' || (!text.includes('TimeGrain') && !text.includes('AgentSoul'))) return text;
   const regex = new RegExp(SLOT_REGEX.source, 'g');
   return text.replace(regex, (match) => {
     if (match.startsWith('{{') && match.endsWith('}}')) {
@@ -70,14 +70,14 @@ function isInsideExcludedSpan(index, spans) {
 }
 
 /**
- * Scan only role === 'system' messages for {{AgentSoul}}, {{AgentSoul::AgentName}},
- * or [[AgentSoul::AgentName]] slots.
+ * Scan only role === 'system' messages for {{TimeGrain}}, {{TimeGrain::AgentName}},
+ * [[TimeGrain::AgentName]], or legacy AgentSoul equivalents.
  * Skips memory recall regions and code spans so recalled diaries or inline quotes never hijack slots.
  * When standalone (own-line) slots exist, only standalone slots are returned.
  * Never scans user/assistant messages or recalled memory payloads injected outside system templates.
  */
 function findSlotsInText(text, messageIndex, partIndex, slots) {
-  if (typeof text !== 'string' || !text.includes('AgentSoul')) return;
+  if (typeof text !== 'string' || (!text.includes('TimeGrain') && !text.includes('AgentSoul'))) return;
   const excludedSpans = getExcludedSpans(text);
   const regex = new RegExp(SLOT_REGEX.source, 'g');
   let match;

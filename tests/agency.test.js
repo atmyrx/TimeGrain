@@ -126,7 +126,7 @@ test('plugin dispatches proactive wakeups via VCP AgentAssistant with full agent
     assert.equal(res.status, 'ok');
     assert.equal(wakeCalls.length, 1);
     assert.equal(wakeCalls[0].agent_name, '慈珩');
-    assert.equal(wakeCalls[0].maid, 'AgentSoul');
+    assert.equal(wakeCalls[0].maid, 'TimeGrain');
     assert.equal(wakeCalls[0].temporary_contact, 'true');
     assert.match(wakeCalls[0].prompt, /聊聊新歌/);
     assert.match(wakeCalls[0].prompt, /TopicSponsor/);

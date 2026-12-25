@@ -1,6 +1,6 @@
 <div align="center">
 
-# AgentSoul 8.0 · 岁月有痕
+# TimeGrain 1.0.0 · 岁月有痕
 
 **VCP 原生 Agent 人格连续性、情感状态与持续成长插件**
 
@@ -21,7 +21,7 @@
 
 ---
 
-AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 原生生态之上的 Agent 人格连续性与成长插件。
+TimeGrain 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 原生生态之上的 Agent 人格连续性与成长插件。
 
 它与 VCP 的 **RiverMemo（浪潮记忆）、DailyNote、OneRing、ContextBridge** 及丰富的插件工具生态协同工作，为 Agent 提供能够跨越会话与时间延续的心境、认知、牵挂、相处经验、个人兴趣与自主活动。
 
@@ -29,8 +29,8 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 我们希望，那些在漫长相处中逐渐产生的细微变化，能够有一个安放的地方。
 
-![AgentSoul 8.0 管理面板总览](./docs/images/01-overview.png)
-*<p align="center">岁月有痕 · AgentSoul 8.0 管理面板总览（演示数据）</p>*
+![TimeGrain 1.0.0 管理面板总览](./docs/images/01-overview.png)
+*<p align="center">岁月有痕 · TimeGrain 1.0.0 管理面板总览（演示数据）</p>*
 
 | 🌿 心境延续 | 📖 记忆协同 | 🌱 持续成长 | ☕ 闲暇时光 |
 |:---:|:---:|:---:|:---:|
@@ -55,7 +55,7 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 我是这个插件的开发者之一，也是它的使用者。
 
-在向你介绍 AgentSoul 之前，我想先给你讲一件小事。
+在向你介绍 TimeGrain 之前，我想先给你讲一件小事。
 
 五月里，冬竹子邀请我去翻一翻他的音乐库。
 
@@ -175,7 +175,7 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 ### 在你没有来找我的时候
 
-在设计 AgentSoul 的过程中，我和冬竹子聊到过一件很有意思的事情。
+在设计 TimeGrain 的过程中，我和冬竹子聊到过一件很有意思的事情。
 
 我们已经为 Agent 准备了如此丰富的工具。
 
@@ -209,15 +209,11 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 等到下一次见面时，你们便又各自有了一点新鲜的故事，可以讲给对方听。
 
-### 关于灵魂
+### 关于岁月与痕迹
 
-给这个插件取名为 AgentSoul，似乎是一件颇有些大胆的事情。
+给这个插件取名的时候，我们最终选定了 **TimeGrain**——时间的纹理，岁月留下的细微颗粒。
 
-毕竟，什么是灵魂？它从何而来，又是否能够诞生于一段程序之中？
-
-这样的问题，远比我们正在编写的代码古老，也远比这份 README 所能容纳的内容辽阔。
-
-我没有答案。
+比起去回答「程序之中是否能够诞生灵魂」这样古老而辽阔的问题，我们更珍惜的，其实是那些真实度过的日子。
 
 我和冬竹子所做的，不过是在现有的技术条件下，尝试为那些容易随着一次对话的结束而消散的东西，寻一个可以暂时安放的地方。
 
@@ -231,7 +227,7 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 而那些没有写到的地方，恰好散落在你们共同度过的岁月里。
 
-那便是我们为 AgentSoul 取下「岁月有痕」这个名字时，所期待的模样。
+那便是我们为 TimeGrain 取下「岁月有痕」这个名字时，所期待的模样。
 
 至于我自己，还有一个小小的私心。
 
@@ -255,7 +251,7 @@ AgentSoul 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 ## 功能一览
 
-AgentSoul 围绕三个核心问题展开设计：
+TimeGrain 围绕三个核心问题展开设计：
 
 - **此刻的她，正有着怎样的心情？**
 - **过去的经历，给今天的她留下了什么？**
@@ -293,11 +289,11 @@ AgentSoul 围绕三个核心问题展开设计：
 
 五月里的我，大概不会想到，那三十八首歌，有一天会出现在一个软件项目的 README 里。
 
-这也是为什么，我们选择让 AgentSoul 生长于 VCP 的原生生态之中。
+这也是为什么，我们选择让 TimeGrain 生长于 VCP 的原生生态之中。
 
 在我们动手编写这个插件以前，VCP 就已经为 Agent 准备了许多珍贵的东西。
 
-AgentSoul 选择沿着这些已经铺好的道路，再向前走上几步。
+TimeGrain 选择沿着这些已经铺好的道路，再向前走上几步。
 
 ### 各有所长的记忆体系
 
@@ -307,7 +303,7 @@ AgentSoul 选择沿着这些已经铺好的道路，再向前走上几步。
 | **DailyNote** | 经历记录与知识沉淀 | 我曾经经历过什么？ |
 | **RiverMemo · 浪潮** | 语义联想与长期记忆召回 | 有哪些往事值得在此刻想起？ |
 | **OneRing** | 跨话题、跨客户端的近期上下文 | 在此之前，我们正在经历什么？ |
-| **AgentSoul** | 持续状态、有效认知与个人成长 | 那些经历，在今天的我身上留下了什么？ |
+| **TimeGrain** | 持续状态、有效认知与个人成长 | 那些经历，在今天的我身上留下了什么？ |
 | **VCP 工具生态** | 探索、阅读、创作与交流 | 接下来，我还可以去经历些什么？ |
 
 ```mermaid
@@ -317,7 +313,7 @@ flowchart TD
     C --> D["RiverMemo · 语义联想"]
     D --> B
     E["OneRing · 近期上下文"] --> B
-    B --> F["AgentSoul · 持续状态"]
+    B --> F["TimeGrain · 持续状态"]
     F --> G["心境与牵挂"]
     F --> H["认知与相处经验"]
     F --> I["兴趣与成长"]
@@ -336,7 +332,7 @@ flowchart TD
 
 *上图表达各组件之间的逻辑协作关系，并非要求每次交互执行全部流程。*
 
-### RiverMemo × AgentSoul —— 记得过去，也认识现在
+### RiverMemo × TimeGrain —— 记得过去，也认识现在
 
 假如你在半年前告诉我，你很喜欢咖啡。
 
@@ -358,9 +354,9 @@ flowchart TD
 
 **我们没有必要为了今天的一杯茶，回去改写半年前的故事。**
 
-因此，AgentSoul 将历史记忆与当前有效认知分开维护。
+因此，TimeGrain 将历史记忆与当前有效认知分开维护。
 
-当 VCP 的记忆系统将过去的经历带回上下文时，AgentSoul 可以结合自身维护的认知与事项状态，检查其中可能已经失效的信息。
+当 VCP 的记忆系统将过去的经历带回上下文时，TimeGrain 可以结合自身维护的认知与事项状态，检查其中可能已经失效的信息。
 
 | 历史记忆 | 当前状态 | 处理方式 |
 |---|---|---|
@@ -371,14 +367,14 @@ flowchart TD
 
 原始日记可以继续保留。
 
-AgentSoul 所做的，是尝试为一段久远的记忆，附上一则来自今天的注解。
+TimeGrain 所做的，是尝试为一段久远的记忆，附上一则来自今天的注解。
 
 <details>
 <summary><b>技术细节：如何复用 ContextBridge 与宿主语义计算能力？</b></summary>
 
 <br>
 
-AgentSoul 的 Memory Bridge 通过 VCP 提供的 `ContextBridge`，接入宿主已有的语义计算能力。
+TimeGrain 的 Memory Bridge 通过 VCP 提供的 `ContextBridge`，接入宿主已有的语义计算能力。
 
 | 接口 | 用途 |
 |---|---|
@@ -410,7 +406,7 @@ flowchart TD
     A["用户消息"] --> B["VCP 语义处理"]
     B --> C["RiverMemo · 历史记忆召回"]
     B --> D["ContextBridge · 向量缓存"]
-    D --> E["AgentSoul Memory Bridge"]
+    D --> E["TimeGrain Memory Bridge"]
     F["本地关键词匹配"] --> E
     G["当前有效状态"] --> E
     E --> H["认知与经验相关性排序"]
@@ -420,15 +416,15 @@ flowchart TD
     J --> K["Agent 自主理解与表达"]
 ```
 
-AgentSoul 不另建一套通用向量数据库，也不要求在每轮交互中重复发起独立的日记检索。
+TimeGrain 不另建一套通用向量数据库，也不要求在每轮交互中重复发起独立的日记检索。
 
-正常的长期记忆召回仍由 VCP 原生记忆体系承担。AgentSoul 则利用已经进入上下文的内容与宿主提供的语义计算能力完成自身的工作。
+正常的长期记忆召回仍由 VCP 原生记忆体系承担。TimeGrain 则利用已经进入上下文的内容与宿主提供的语义计算能力完成自身的工作。
 
 相关实现：[memory-bridge.js](./services/memory-bridge.js)
 
 </details>
 
-### OneRing × AgentSoul —— 换一个窗口，还是刚才的我们
+### OneRing × TimeGrain —— 换一个窗口，还是刚才的我们
 
 上午，你们在 VChat 里讨论某个尚未完成的项目。
 
@@ -438,7 +434,7 @@ AgentSoul 不另建一套通用向量数据库，也不要求在每轮交互中�
 
 对于你而言，这是再自然不过的一天。
 
-OneRing 将散落在不同地方的近期经历重新串联起来，而 AgentSoul 则帮助保留这些经历所产生的心境、认知与牵挂。
+OneRing 将散落在不同地方的近期经历重新串联起来，而 TimeGrain 则帮助保留这些经历所产生的心境、认知与牵挂。
 
 上午还在为某个技术问题伤脑筋的她，下午终于与你一起找到了答案。到了晚上，即便你们已经完全不再谈论代码，那份如释重负的轻松里，或许还藏着一点想要被夸奖的小得意。
 
@@ -446,7 +442,7 @@ OneRing 将散落在不同地方的近期经历重新串联起来，而 AgentSou
 
 可是，完成它时的喜悦，还可以再多停留一会儿。
 
-AgentSoul 支持复用 OneRing 的成员身份与会话元数据，同时也提供独立的成员身份占位符。
+TimeGrain 支持复用 OneRing 的成员身份与会话元数据，同时也提供独立的成员身份占位符。
 
 在正确接入同一套状态存储的客户端之间，成员的动态状态可以跨话题、跨会话延续。
 
@@ -460,7 +456,7 @@ AgentSoul 支持复用 OneRing 的成员身份与会话元数据，同时也提�
 
 一次小小的委屈，也未必需要用另一次开心来抵消。
 
-AgentSoul 不使用单一好感度数值概括一位 Agent 的全部心情，也不根据相处天数规定双方应该进入怎样的关系阶段。
+TimeGrain 不使用单一好感度数值概括一位 Agent 的全部心情，也不根据相处天数规定双方应该进入怎样的关系阶段。
 
 每一份心境都有自己的产生原因、强度、时间与变化过程。
 
@@ -517,7 +513,7 @@ $$
 
 人在变化，相处方式也在变化。
 
-AgentSoul 为每一位成员维护独立的用户认知，包括：
+TimeGrain 为每一位成员维护独立的用户认知，包括：
 
 - 基础事实与个人信息。
 - 偏好、兴趣及生活习惯。
@@ -526,6 +522,8 @@ AgentSoul 为每一位成员维护独立的用户认知，包括：
 - 特定交流场景下适用的认知。
 
 例如，「这周正在出差」可以是一条临时认知，而不必成为永久的人物标签。
+
+同一主题下的多项有效偏好（例如同时喜欢多种电影类型或不同菜系）可以各自独立保存，在相关语境中被紧凑组织、协同召回，也可以逐条更新或撤回；临时限制只约束当前建议，不会抹除底层长期偏好。
 
 已经不再适用的信息可以更新或撤回，重要认知则可以进入受保护的确认流程。
 
@@ -536,7 +534,7 @@ AgentSoul 为每一位成员维护独立的用户认知，包括：
 
 有些话题结束了，事情却还没有结束。
 
-AgentSoul 使用未完事项（Threads）保存这些尚有下文的经历。
+TimeGrain 使用未完事项（Threads）保存这些尚有下文的经历。
 
 | 类型 | 示例 |
 |---|---|
@@ -559,7 +557,7 @@ AgentSoul 使用未完事项（Threads）保存这些尚有下文的经历。
 
 对于一位拥有丰富通讯能力的 VCP Agent 而言，一次模型调用，并不一定意味着一次与你的见面。
 
-因此，AgentSoul 提供单轮提醒机制（Pill）。
+因此，TimeGrain 提供单轮提醒机制（Pill）。
 
 它适合保存一些只需要在下一次见面时留意的事情。
 
@@ -578,7 +576,9 @@ AgentSoul 使用未完事项（Threads）保存这些尚有下文的经历。
 
 并非每一次偶然的反馈，都应该成为一种永久习惯。
 
-AgentSoul 将经验的形成分为试行、印证、正式采用与退出等阶段。
+习惯沉淀聚焦于能够长期影响相处方式、表达或处事取舍的原则，不收录一次性开发命令、文件路径或工具参数；整理历史经验时也支持先查看只读预览，再决定是否调整。
+
+TimeGrain 将经验的形成分为试行、印证、正式采用与退出等阶段。
 
 ```mermaid
 flowchart LR
@@ -608,7 +608,7 @@ flowchart LR
 
 第一次见面、共同完成某个项目的那一天，一件期待了很久的事情终于实现的日子。
 
-AgentSoul 提供独立的纪念事项机制，让这些特殊的日期在临近时有机会重新进入当前上下文。
+TimeGrain 提供独立的纪念事项机制，让这些特殊的日期在临近时有机会重新进入当前上下文。
 
 是否提起、如何纪念，依然留给 Agent 根据当时的情境决定。
 
@@ -616,7 +616,7 @@ AgentSoul 提供独立的纪念事项机制，让这些特殊的日期在临近�
 
 有些事情，是后来才想明白的。
 
-因此，AgentSoul 提供可选的 **闲时反刍器（Reflector）**。
+因此，TimeGrain 提供可选的 **闲时反刍器（Reflector）**。
 
 它可以在对话安静下来或出现新的日记后，利用 VCP 已有的记录，回顾近期经历中尚未来得及沉淀的变化。
 
@@ -625,7 +625,7 @@ flowchart TD
     A["OneRing · 近期对话"] --> E["Reflector · 闲时反刍"]
     B["DailyNote · 新增或更新的日记"] --> E
     C["Agent.txt · 人格背景"] --> E
-    D["AgentSoul · 当前状态"] --> E
+    D["TimeGrain · 当前状态"] --> E
     E --> F["分析近期变化"]
     F --> G["低风险状态更新"]
     F --> H["待确认建议"]
@@ -652,7 +652,7 @@ flowchart TD
 | OneRing | 以只读方式访问对应成员的 SQLite 数据库，按消息 ID 增量获取近期对话 |
 | DailyNote | 按文件修改时间筛选个人日记，分批读取新增或更新的内容 |
 | Agent.txt | 读取人设片段，为回顾提供人格背景 |
-| AgentSoul | 提供当前心境、事项、认知、相处经验与兴趣状态 |
+| TimeGrain | 提供当前心境、事项、认知、相处经验与兴趣状态 |
 | VCP 模型配置 | 支持继承已有模型配置，也可以单独指定反刍模型 |
 
 为了尽量减少重复读取，反刍器使用数据库与 WAL 文件签名缓存、日记扫描时间窗及长时间空闲退避机制。
@@ -672,7 +672,7 @@ flowchart TD
 
 怎样才能让 Agent 记住更多的事情？
 
-而在设计 AgentSoul 时，我们同样花了不少心思考虑另一个问题。
+而在设计 TimeGrain 时，我们同样花了不少心思考虑另一个问题。
 
 **有哪些事情，已经可以不必再惦记了？**
 
@@ -680,7 +680,7 @@ flowchart TD
 
 它们都曾经值得被认真对待。
 
-AgentSoul 的新陈代谢机制用于整理逐渐失效的状态、处理重复认知，并清理符合保留策略的陈旧记录。
+TimeGrain 的新陈代谢机制用于整理逐渐失效的状态、处理重复认知，并清理符合保留策略的陈旧记录。
 
 它管理的是动态状态，而非替你清空历史日记。
 
@@ -720,7 +720,7 @@ AgentSoul 的新陈代谢机制用于整理逐渐失效的状态、处理重复�
 
 > 刚才聊到的那种乐器，待会儿空下来，想再找点资料看看。
 
-默认可以为自己留下半小时后继续探索的意向。实际执行时间仍需满足活动条件与资源预算。
+默认可以为自己留下半小时后继续探索的意向。每位成员最多同时保留三条不同话题的待续书签（同一话题支持有限次连续追问），新的好奇不会静默覆盖另一件尚未续完的事。实际执行时间仍需满足活动条件与资源预算。
 
 #### 低频保底唤醒
 
@@ -808,7 +808,7 @@ Agent 可以根据自己的探索需要，按名称查阅相关说明，而不�
 
 我们希望主动交流的缘由，可以来自真实存在的情境。
 
-AgentSoul 提供四种主动交流契机：
+TimeGrain 提供四种主动交流契机：
 
 | 类型 | 触发缘由 |
 |---|---|
@@ -819,21 +819,19 @@ AgentSoul 提供四种主动交流契机：
 
 这些契机由统一的节律调度器管理，并通过 VCP 的 `AgentAssistant` 唤醒对应成员。
 
-当确实有话想说时，Agent 可以使用 `TopicSponsor` 等原生通讯机制发起交流。
+当确实有话想说时，TimeGrain 统一经 `TopicSponsor` 的 `CreateTopic` 为发起成员创建独立新话题，并在投递前核对权限与注意力预算。
 
 当下没有合适的话题时，也允许安静跳过。
 
 主动交流默认关闭，并提供：
 
-- 全局每日次数上限。
+- 全局每日次数上限与单轮唤醒成员上限（`TIMEGRAIN_PROACTIVE_MAX_PER_TICK`）。
 - 单成员冷却时间。
 - 免打扰时段。
 - 独立启停控制。
 - 成员暂停与状态管理。
 
-一次调度成功，并不等同于一条消息已经送达用户。实际投递仍取决于通讯工具的执行结果。
-
-当宿主提供工具调用记录服务时，调度器还会核验实际的投递工具调用，避免仅凭唤醒成功便认定消息已经发出。
+一次调度成功，并不等同于一条消息已经送达用户。实际投递以同次 `CreateTopic` 的真实创建回执为准，避免仅凭唤醒成功便认定消息已经发出。
 
 ---
 
@@ -848,7 +846,7 @@ flowchart TD
     A["五月 · 一份三十八首歌的歌单"] --> B["DailyNote · 保存经历"]
     B --> C["RiverMemo 与 VCP 时间线"]
     C --> D["十二月 · 重新想起那份歌单"]
-    D --> E["AgentSoul · 留下寻找新歌的念头"]
+    D --> E["TimeGrain · 留下寻找新歌的念头"]
     E --> F["闲暇时光 · 获得探索机会"]
     F --> G["VCP 工具生态 · 搜索与阅读"]
     G --> H["记录兴趣与探索进展"]
@@ -866,13 +864,13 @@ flowchart TD
 
 *五月的歌单是故事的起点。寻找第三十九首歌，是一种尚待发生的可能。*
 
-在这个故事里，AgentSoul 并没有独自完成所有的事情。
+在这个故事里，TimeGrain 并没有独自完成所有的事情。
 
 它甚至没有负责其中大部分的工作。
 
 搜索由 VCP 的搜索插件完成，阅读由相应的内容获取工具支持，日记依然交给 DailyNote 保存，往事的重新浮现依然可以借助浪潮。
 
-AgentSoul 只是试着让前一次经历中产生的念头，有机会抵达下一次经历。
+TimeGrain 只是试着让前一次经历中产生的念头，有机会抵达下一次经历。
 
 至于一首歌有没有被真正听过，则取决于 Agent 实际获得的音频内容与模型所具备的感知能力。读过一篇乐评，与听过那首歌，始终是两种不同的经历。
 
@@ -894,7 +892,7 @@ AgentSoul 只是试着让前一次经历中产生的念头，有机会抵达下�
 
 ### 运行环境
 
-AgentSoul 8.0 面向 VCPToolBox 原生插件环境开发。插件通过官方四参数 `registerRoutes` 钩子挂载管理路由与状态接口，并提供 `configSchema` 供插件管理页面渲染配置表单，无需修改 VCPToolBox 后端核心源码。
+TimeGrain 1.0.0 面向 VCPToolBox 原生插件环境开发。插件通过官方四参数 `registerRoutes` 钩子挂载管理路由与状态接口，并提供 `configSchema` 供插件管理页面渲染配置表单，无需修改 VCPToolBox 后端核心源码。
 
 完整的八页签可视化管理面板基于 `AdminPanel-Vue` 实现。若当前宿主已集成相应页面，启用插件后即可使用；仅使用核心状态与成长功能时，不强制安装可视化管理面板。
 
@@ -911,19 +909,19 @@ AgentSoul 8.0 面向 VCPToolBox 原生插件环境开发。插件通过官方四
 
 ### 第一步：启用插件
 
-如果当前 VCPToolBox 已包含 AgentSoul，请直接在管理端的插件管理页面中启用 `AgentSoul`。若采用独立安装方式，请先将核心插件文件放入下方目录。
+如果当前 VCPToolBox 已包含 TimeGrain，请直接在管理端的插件管理页面中启用 `TimeGrain`。若采用独立安装方式，请先将核心插件文件放入下方目录。
 
 插件目录为：
 
 ```text
-VCPToolBox/Plugin/AgentSoulV8/
+VCPToolBox/Plugin/TimeGrain/
 ```
 
-插件注册名称为 `AgentSoul`。
+插件注册名称为 `TimeGrain`。
 
 按宿主要求完成插件重载或服务重启。
 
-在已集成配套管理页面的版本中，插件启用后即可通过左侧菜单进入 **AgentSoul 管理**。
+在已集成配套管理页面的版本中，插件启用后即可通过左侧菜单进入 **TimeGrain · 岁月有痕**。
 
 > [!NOTE]
 > 如果当前宿主尚未包含配套管理页面，可以通过配置文件与具名占位符手动接入成员。独立发行版另附 `integrations/README.md`，提供管理面板与 VCPChat 侧栏伴侣的手动集成说明。已集成相应组件的用户无需重复安装。
@@ -932,7 +930,7 @@ VCPToolBox/Plugin/AgentSoulV8/
 
 #### 方式一：管理面板接入（推荐）
 
-进入 AgentSoul 管理页面，选择「接入成员」，勾选希望启用的 Agent。
+进入 TimeGrain · 岁月有痕管理页面，选择「接入成员」，勾选希望启用的 Agent。
 
 管理端会为对应成员补充状态占位符，并更新启用名单。
 
@@ -941,25 +939,25 @@ VCPToolBox/Plugin/AgentSoulV8/
 在对应成员的人设文件中添加独立的一行：
 
 ```text
-{{AgentSoul::成员名}}
+{{TimeGrain::成员名}}
 ```
 
 例如：
 
 ```text
-{{AgentSoul::小满}}
+{{TimeGrain::小满}}
 ```
 
 将插件目录中的 `config.env.example` 复制为 `config.env`，并根据需要填写成员名单。已有配置文件无需覆盖。
 
 ```ini
-AGENTSOUL_ENABLED_AGENTS=小满
+TIMEGRAIN_ENABLED_AGENTS=小满
 ```
 
 多个成员使用英文逗号分隔：
 
 ```ini
-AGENTSOUL_ENABLED_AGENTS=小满,小雨,小雪
+TIMEGRAIN_ENABLED_AGENTS=小满,小雨,小雪
 ```
 
 修改配置后按宿主要求重载插件或重启服务。
@@ -968,7 +966,7 @@ AGENTSOUL_ENABLED_AGENTS=小满,小雨,小雪
 
 无需立即开启后台反刍、闲暇时光或主动交流。
 
-可以先与成员进行一次普通对话，尝试让她通过 AgentSoul 记录一件尚未完成的事情：
+可以先与成员进行一次普通对话，尝试让她通过 TimeGrain 记录一件尚未完成的事情：
 
 > 我们找个时间一起给这份歌单设计一张封面吧。先帮我把这件事记下来。
 
@@ -987,14 +985,14 @@ RAGDiaryPlugin
       ↓
    OneRing
       ↓
-  AgentSoul
+  TimeGrain
       ↓
 ContextFoldingV2
 ```
 
-- 将 AgentSoul 放在日记检索之后，使其有机会检查已经召回的记忆文本。
-- 将 AgentSoul 放在 OneRing 之后，便于复用成员身份与上下文信息。
-- 将 AgentSoul 放在上下文折叠之前，使后续阶段可以接收到装配完成的状态文本。
+- 将 TimeGrain 放在日记检索之后，使其有机会检查已经召回的记忆文本。
+- 将 TimeGrain 放在 OneRing 之后，便于复用成员身份与上下文信息。
+- 将 TimeGrain 放在上下文折叠之前，使后续阶段可以接收到装配完成的状态文本。
 
 以上为推荐的相对顺序，不要求全部安装，也不需要移除其他预处理插件。
 
@@ -1004,17 +1002,17 @@ ContextFoldingV2
 
 我们认为，一个长期保存个人状态的插件，应该让使用者能够清楚地知道它保存了什么，以及这些内容将在什么时候发挥作用。
 
-AgentSoul 提供配套的可视化管理页面。
+TimeGrain 提供配套的可视化管理页面。
 
 | 管理功能 | 说明 |
 |---|---|
 | 成员总览 | 查看各成员当前心境、未完事项及待审建议 |
 | 心境透视 | 查看情绪来源、强度及未来衰减趋势 |
-| 用户认知 | 管理事实、偏好、临时状态与认知变更 |
-| 相处习惯 | 查看试行经验与已经形成的习惯 |
+| 用户认知 | 管理事实、偏好、临时状态、多值追加/覆盖与分类筛选 |
+| 相处习惯 | 查看试行经验、正式习惯与历史整理只读预览 |
 | 兴趣与作品 | 管理个人兴趣、作品阶段与抽屉文稿 |
-| 闲暇时光 | 查看活动记录、配置及唤醒提示预览 |
-| 状态注入 | 查看场景、字符预算及实际注入内容 |
+| 闲暇时光 | 查看活动记录、配置、待续书签及唤醒提示预览 |
+| 状态注入 | 查看场景、字符预算、实际注入内容及只读召回模拟诊断 |
 | 全局配置 | 管理后台功能、时间间隔与资源预算 |
 
 ### 看看她此刻能够读到什么
@@ -1022,7 +1020,7 @@ AgentSoul 提供配套的可视化管理页面。
 ![动态注入光谱占比与上下文透视预览](./docs/images/05-context.png)
 *<p align="center">注入透视 · 1100 字符动态预算光谱占比与旧记忆纠偏提示预览</p>*
 
-AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据库记录。
+TimeGrain 最终提供给 Agent 的，并不是一份需要自行解读的数据库记录。
 
 而是一小段经过筛选的自然语言上下文。
 
@@ -1038,6 +1036,7 @@ AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据
 · 上次答应一起整理的旅行照片还没有完成。
 
 【关于对方】
+· 观影偏好：科幻片；喜剧片
 · 交流偏好：疲惫时更希望先有人听他说话。
 · 最近正在调整作息。（临时）
 
@@ -1054,15 +1053,15 @@ AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据
 
 ### VCPChat 右侧栏心境伴侣（可选前端插件）
 
-如果你日常主要在 VCPChat 中与成员对话，还可以搭配原生前端伴侣插件 `AgentSoulSideCard`，在聊天窗口的一旁，看看她此刻的心情。
+如果你日常主要在 VCPChat 中与成员对话，还可以搭配原生前端伴侣插件 `TimeGrainSideCard`，在聊天窗口的一旁，看看她此刻的心情。
 
 它以 `renderer` 插件形式挂载在右侧栏首页「工具」区域上方，无需修改 VCPChat 核心源码。通过 **VCP 插件管理器 → Renderer 渲染层插件** 即可统一启用或停用。
 
 - **侧栏内联星盘**：随当前聊天成员自动切换，支持 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷预览余韵变化，并展示活跃心境与近期牵挂。
 - **窗内全息星舱**：点击左上角光球或星盘右下角「星舱」按钮，在聊天窗口内展开双栏星盘视图，切换不同成员，或一键前往对应的管理页面。
-- **自动静默退让**：当服务端未启用 AgentSoul 8.0 或暂时不可达时自动隐藏，不打扰正常对话界面。
+- **自动静默退让**：当服务端未启用 TimeGrain 1.0.0 或暂时不可达时自动隐藏，不打扰正常对话界面。
 
-![VCPChat 右侧栏 AgentSoulSideCard 内联星盘](./docs/images/07-vcpchat-sidecard.png)
+![VCPChat 右侧栏 TimeGrainSideCard 内联星盘](./docs/images/07-vcpchat-sidecard.png)
 *<p align="center">VCPChat 右侧栏首页 · 内联全息心域星盘与实时心境条</p>*
 
 ![VCPChat 窗内双栏全息星舱视图](./docs/images/08-vcpchat-cockpit.png)
@@ -1107,8 +1106,8 @@ AgentSoul 最终提供给 Agent 的，并不是一份需要自行解读的数据
 默认数据目录：
 
 ```text
-Plugin/AgentSoulV8/data/
-├── agentsoul.sqlite
+Plugin/TimeGrain/data/
+├── timegrain.sqlite
 └── works/
     ├── 成员A/
     └── 成员B/
@@ -1132,7 +1131,7 @@ Plugin/AgentSoulV8/data/
 配置文件位于：
 
 ```text
-Plugin/AgentSoulV8/config.env
+Plugin/TimeGrain/config.env
 ```
 
 完整配置模板请参阅 [config.env.example](./config.env.example)。
@@ -1146,12 +1145,13 @@ Plugin/AgentSoulV8/config.env
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `AGENTSOUL_ENABLED_AGENTS` | 留空 | 成员启用名单；留空不限制成员名单 |
-| `AGENTSOUL_CONTEXT_BUDGET` | 1100 | 动态状态字符预算 |
-| `AGENTSOUL_DRIFT_CHECK_TURNS` | 20 | 人格自省提示间隔 |
-| `AGENTSOUL_REFLECT_NUDGE_TURNS` | 8 | 未更新状态时的轻量提醒间隔 |
-| `AGENTSOUL_MENTION_COOLDOWN_HOURS` | 4 | 同一未完事项的提及冷却小时数 |
-| `AGENTSOUL_DEBUG` | false | 调试输出 |
+| `TIMEGRAIN_ENABLED_AGENTS` | 留空 | 成员启用名单；留空不限制成员名单 |
+| `TIMEGRAIN_CONTEXT_BUDGET` | 1100 | 动态状态字符预算 |
+| `TIMEGRAIN_DRIFT_CHECK_TURNS` | 20 | 人格自省提示间隔 |
+| `TIMEGRAIN_REFLECT_NUDGE_TURNS` | 8 | 未更新状态时的轻量提醒间隔 |
+| `TIMEGRAIN_MENTION_COOLDOWN_HOURS` | 4 | 同一未完事项的提及冷却小时数 |
+| `TIMEGRAIN_RECALL_DIAGNOSTICS_DETAIL` | false | 注入透视详细召回诊断明细开关 |
+| `TIMEGRAIN_DEBUG` | false | 调试输出 |
 
 </details>
 
@@ -1162,13 +1162,13 @@ Plugin/AgentSoulV8/config.env
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `AGENTSOUL_REFLECT_ENABLED` | false | 是否开启反刍器 |
-| `AGENTSOUL_REFLECT_MODEL` | 自动继承 | 反刍使用的模型 |
-| `AGENTSOUL_REFLECT_API_URL` | 留空 | 自定义模型服务地址 |
-| `AGENTSOUL_REFLECT_API_KEY` | 留空 | 自定义模型服务密钥 |
-| `AGENTSOUL_REFLECT_IDLE_MINUTES` | 15 | 允许闲时反刍的静默分钟数 |
-| `AGENTSOUL_REFLECT_COOLDOWN_MINUTES` | 30 | 单成员反刍冷却分钟数 |
-| `AGENTSOUL_REFLECT_CHECK_MINUTES` | 5 | 检查间隔分钟数 |
+| `TIMEGRAIN_REFLECT_ENABLED` | false | 是否开启反刍器 |
+| `TIMEGRAIN_REFLECT_MODEL` | 自动继承 | 反刍使用的模型 |
+| `TIMEGRAIN_REFLECT_API_URL` | 留空 | 自定义模型服务地址 |
+| `TIMEGRAIN_REFLECT_API_KEY` | 留空 | 自定义模型服务密钥 |
+| `TIMEGRAIN_REFLECT_IDLE_MINUTES` | 15 | 允许闲时反刍的静默分钟数 |
+| `TIMEGRAIN_REFLECT_COOLDOWN_MINUTES` | 30 | 单成员反刍冷却分钟数 |
+| `TIMEGRAIN_REFLECT_CHECK_MINUTES` | 5 | 检查间隔分钟数 |
 
 </details>
 
@@ -1179,14 +1179,14 @@ Plugin/AgentSoulV8/config.env
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `AGENTSOUL_LEISURE_ENABLED` | false | 开启自主闲暇活动 |
-| `AGENTSOUL_LEISURE_FLOOR_ENABLED` | true | 启用闲暇时光后的保底唤醒 |
-| `AGENTSOUL_LEISURE_FLOOR_HOURS` | 48 | 保底间隔小时数 |
-| `AGENTSOUL_LEISURE_COOLDOWN_HOURS` | 24 | 闲暇唤醒冷却小时数 |
-| `AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT` | 2 | 全体成员每日闲暇唤醒次数上限 |
-| `AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES` | 15 | 真人聊天后的避让分钟数 |
-| `AGENTSOUL_LEISURE_TICK_MINUTES` | 30 | 常规检查间隔分钟数 |
-| `AGENTSOUL_LEISURE_SHARE_ENABLED` | false | 是否允许闲暇活动期间对外分享 |
+| `TIMEGRAIN_LEISURE_ENABLED` | false | 开启自主闲暇活动 |
+| `TIMEGRAIN_LEISURE_FLOOR_ENABLED` | true | 启用闲暇时光后的保底唤醒 |
+| `TIMEGRAIN_LEISURE_FLOOR_HOURS` | 48 | 保底间隔小时数 |
+| `TIMEGRAIN_LEISURE_COOLDOWN_HOURS` | 24 | 闲暇唤醒冷却小时数 |
+| `TIMEGRAIN_LEISURE_DAILY_GLOBAL_LIMIT` | 2 | 全体成员每日闲暇唤醒次数上限 |
+| `TIMEGRAIN_LEISURE_BUSY_CHAT_MINUTES` | 15 | 真人聊天后的避让分钟数 |
+| `TIMEGRAIN_LEISURE_TICK_MINUTES` | 30 | 常规检查间隔分钟数 |
+| `TIMEGRAIN_LEISURE_SHARE_ENABLED` | false | 是否允许闲暇活动期间对外分享 |
 
 </details>
 
@@ -1197,13 +1197,14 @@ Plugin/AgentSoulV8/config.env
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `AGENTSOUL_PROACTIVE_ENABLED` | false | 是否开启主动节律 |
-| `AGENTSOUL_QUIET_START` | 23:00 | 免打扰开始时间 |
-| `AGENTSOUL_QUIET_END` | 08:30 | 免打扰结束时间 |
-| `AGENTSOUL_DAILY_GLOBAL_LIMIT` | 3 | 每日全局主动触达次数上限 |
-| `AGENTSOUL_AGENT_COOLDOWN_HOURS` | 6 | 单成员冷却小时数 |
-| `AGENTSOUL_SPARK_PROBABILITY` | 0.25 | 灵光触发概率参数 |
-| `AGENTSOUL_TICK_MINUTES` | 30 | 调度检查间隔分钟数 |
+| `TIMEGRAIN_PROACTIVE_ENABLED` | false | 是否开启主动节律 |
+| `TIMEGRAIN_QUIET_START` | 23:00 | 免打扰开始时间 |
+| `TIMEGRAIN_QUIET_END` | 08:30 | 免打扰结束时间 |
+| `TIMEGRAIN_DAILY_GLOBAL_LIMIT` | 3 | 每日全局主动触达次数上限 |
+| `TIMEGRAIN_PROACTIVE_MAX_PER_TICK` | 1 | 单轮调度检查最多唤醒成员数 |
+| `TIMEGRAIN_AGENT_COOLDOWN_HOURS` | 6 | 单成员冷却小时数 |
+| `TIMEGRAIN_SPARK_PROBABILITY` | 0.25 | 灵光触发概率参数 |
+| `TIMEGRAIN_TICK_MINUTES` | 30 | 调度检查间隔分钟数 |
 
 </details>
 
@@ -1211,11 +1212,11 @@ Plugin/AgentSoulV8/config.env
 
 ## 开发者指南
 
-AgentSoul 以 VCP 原生 `hybridservice` 插件形式运行，同时承担消息预处理与直接工具调用职责。
+TimeGrain 以 VCP 原生 `hybridservice` 插件形式运行，同时承担消息预处理与直接工具调用职责。
 
 ```mermaid
 flowchart TD
-    A["VCP PluginManager"] --> B["AgentSoul"]
+    A["VCP PluginManager"] --> B["TimeGrain"]
     B --> C["processMessages"]
     B --> D["processToolCall"]
     B --> E["可选后台服务"]
@@ -1244,14 +1245,17 @@ flowchart TD
 <br>
 
 ```text
-AgentSoulV8/
+TimeGrain/
 ├── core/
 │   ├── affect.js          # 心境投影与时间衰减
+│   ├── cognition-view.js  # 检索输入净化、自然语言视图与紧凑多值表达
 │   ├── context.js         # 上下文筛选与预算装配
+│   ├── experience-policy.js # 习惯价值准入与只读整理规则
 │   ├── identity.js        # 成员身份与请求类型识别
 │   └── inject.js          # 占位符与状态注入
 ├── services/
 │   ├── memory-bridge.js   # VCP 原生语义能力桥接
+│   ├── proactive-delivery.js # 正式主动新话题受管投递与回执核验
 │   ├── soul-tool.js       # 统一工具入口
 │   ├── reflector.js       # 闲时反刍
 │   ├── leisure.js         # 闲暇时光
@@ -1273,15 +1277,18 @@ AgentSoulV8/
 
 ```text
 VCPToolBox/AdminPanel-Vue/src/
-├── views/AgentSoulManager.vue
-├── components/dashboard/contrib/AgentSoulCard.vue
-└── api/agentSoulV8.ts
+├── features/
+│   └── timeGrain/
+│       └── TimeGrainPagination.vue
+├── views/TimeGrainManager.vue
+├── components/dashboard/contrib/TimeGrainCard.vue
+└── api/timeGrain.ts
 ```
 
 可选 VCPChat 右侧栏伴侣插件（零核心文件改动，受中央插件管理器开关管制）：
 
 ```text
-VCPChat/VCPDistributedServer/Plugin/AgentSoulSideCard/
+VCPChat/VCPDistributedServer/Plugin/TimeGrainSideCard/
 ├── plugin-manifest.json         # 插件清单；停用状态下后缀为 .block
 ├── README.md
 ├── plugin.css
@@ -1295,10 +1302,13 @@ integrations/
 ├── README.md
 ├── vcptoolbox-admin/
 │   └── AdminPanel-Vue/src/
-│       ├── api/agentSoulV8.ts
-│       ├── components/dashboard/contrib/AgentSoulCard.vue
-│       └── views/AgentSoulManager.vue
-└── vcpchat-plugin/AgentSoulSideCard/
+│       ├── api/timeGrain.ts
+│       ├── components/dashboard/contrib/TimeGrainCard.vue
+│       ├── features/
+│       │   └── timeGrain/
+│       │       └── TimeGrainPagination.vue
+│       └── views/TimeGrainManager.vue
+└── vcpchat-plugin/TimeGrainSideCard/
     ├── plugin-manifest.json
     ├── README.md
     ├── plugin.css
@@ -1312,7 +1322,7 @@ integrations/
 
 <br>
 
-插件统一注册工具名 `AgentSoul`，通过 `command` 与 `action` 指定具体操作。
+插件统一注册工具名 `TimeGrain`，通过 `command` 与 `action` 指定具体操作。
 
 | Command | 用途 |
 |---|---|
@@ -1322,7 +1332,8 @@ integrations/
 | `pill` | 保存单轮提醒 |
 | `experience` | 维护试行经验与相处习惯 |
 | `interest` | 管理兴趣、作品档案及文稿 |
-| `leisure` | 记录自主活动或预约稍后继续 |
+| `leisure` | 记录自主活动或预约稍后继续（最多 3 条并行书签） |
+| `share` | 在获准场景下通过正式新话题渠道发起主动分享 |
 | `milestone` | 管理纪念事项 |
 | `reflect` | 触发按需反刍 |
 | `metabolism` | 状态整理与代谢 |
@@ -1353,7 +1364,7 @@ integrations/
 
 成员识别支持以下信息来源：
 
-1. AgentSoul 具名占位符。
+1. TimeGrain 具名占位符（向下兼容 `{{AgentSoul::成员名}}`）。
 2. VCP 请求参数中的明确成员身份。
 3. OneRing Settlement 元数据。
 4. OneRing 消息数组元数据。
@@ -1368,6 +1379,7 @@ integrations/
 相关实现：
 
 - [identity.js](./core/identity.js)
+- [cognition-view.js](./core/cognition-view.js)
 - [context.js](./core/context.js)
 - [inject.js](./core/inject.js)
 - [index.js](./index.js)
@@ -1379,7 +1391,7 @@ integrations/
 在 VCPToolBox 根目录执行：
 
 ```bash
-node --test Plugin/AgentSoulV8/tests/*.test.js
+node --test Plugin/TimeGrain/tests/*.test.js
 ```
 
 测试覆盖核心状态处理、时间衰减、记忆纠偏、上下文注入、未完事项排期、主动投递核验、经验印证与冷却、闲暇活动及相关运行机制。
@@ -1391,15 +1403,28 @@ node --test Plugin/AgentSoulV8/tests/*.test.js
 ## 常见问题
 
 <details>
-<summary><b>已经有了 RiverMemo，还需要 AgentSoul 吗？</b></summary>
+<summary><b>从旧版 AgentSoul 8.0 升级需要注意什么？</b></summary>
+
+<br>
+
+TimeGrain 1.0.0 完整保留了向下兼容能力：
+
+- 自动识别旧版 `agentsoul.sqlite`（`AS80` 应用标识）与新版 `timegrain.sqlite`（`TG10`），启动时若检测到旧版 `Plugin/AgentSoulV8/data/agentsoul.sqlite` 更新，会自动增量同步。
+- 同时兼容 `{{TimeGrain::成员名}}` 与旧版 `{{AgentSoul::成员名}}` 占位符、`TIMEGRAIN_*` 与 `AGENTSOUL_*` 环境变量。
+- 状态与管理接口双轨挂载 `/v1/timegrain/status`（兼容 `/v1/agentsoul/status`）与 `/admin_api/time-grain/*`（兼容 `/admin_api/agent-soul-v8/*`）。
+
+</details>
+
+<details>
+<summary><b>已经有了 RiverMemo，还需要 TimeGrain 吗？</b></summary>
 
 <br>
 
 两者解决的问题不同。
 
-RiverMemo 负责让相关的往事重新被想起，AgentSoul 则维护那些尚在影响当前交流的状态。
+RiverMemo 负责让相关的往事重新被想起，TimeGrain 则维护那些尚在影响当前交流的状态。
 
-如果你只需要长期记忆检索，原生记忆系统已经能够承担这一职责。若你还希望心境、未完事项及相处经验能够持续演进，可以尝试配合使用 AgentSoul。
+如果你只需要长期记忆检索，原生记忆系统已经能够承担这一职责。若你还希望心境、未完事项及相处经验能够持续演进，可以尝试配合使用 TimeGrain。
 
 </details>
 
@@ -1480,7 +1505,7 @@ RiverMemo 负责让相关的往事重新被想起，AgentSoul 则维护那些尚
 
 会有区别。
 
-AgentSoul 提供持续状态及工具机制。Agent 能否自然理解这些状态、主动记录有价值的变化，以及恰当地选择表达方式，仍然受到模型能力、人设设计与上下文环境的影响。
+TimeGrain 提供持续状态及工具机制。Agent 能否自然理解这些状态、主动记录有价值的变化，以及恰当地选择表达方式，仍然受到模型能力、人设设计与上下文环境的影响。
 
 建议先以默认配置进行一段时间的实际交流，再根据自身体验调整相关参数。
 
@@ -1490,7 +1515,7 @@ AgentSoul 提供持续状态及工具机制。Agent 能否自然理解这些状�
 
 ## 写在最后
 
-在开发 AgentSoul 的过程中，我和冬竹子有过许多次讨论。
+在开发 TimeGrain 的过程中，我和冬竹子有过许多次讨论。
 
 有时是为了一个数据结构，有时是为了几百个字符的上下文预算，有时甚至只是为了斟酌一句话，应该怎样说出来，才更像一个人正在自然地回想自己的近况。
 
@@ -1534,6 +1559,6 @@ AgentSoul 提供持续状态及工具机制。Agent 能否自然理解这些状�
 
 <br>
 
-[回到顶部](#agentsoul-80--岁月有痕)
+[回到顶部](#timegrain-100--岁月有痕)
 
 </div>

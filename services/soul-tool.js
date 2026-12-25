@@ -2,7 +2,8 @@
 
 const { projectAffects, intensityAt, getMultimodalMoodSnapshot, HOUR_MS } = require('../core/affect');
 const { cleanName } = require('../core/identity');
-const { runMetabolism, applyMetabolismProposal } = require('./metabolism');
+const { runMetabolism, applyMetabolismProposal, previewExperienceAudit } = require('./metabolism');
+const { assessExperienceAdmission } = require('../core/experience-policy');
 const { writeWorkDrawerFile, readWorkDrawerFile } = require('../store/work-drawer');
 
 function ok(payload) {
@@ -17,6 +18,18 @@ function parseBool(value) {
   return value === true || value === 'true' || value === '1';
 }
 
+function localDateKey(ms) {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function normShareTitleKey(title) {
+  return String(title || '').trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '').slice(0, 40) || 'untitled';
+}
+
 function resolveAgent(args, directContext) {
   const fromContext = cleanName(directContext?.agentName) || cleanName(directContext?.maid);
   const fromArgs = cleanName(args?.agentName) || cleanName(args?.maid);
@@ -28,8 +41,27 @@ function resolveAgent(args, directContext) {
   return { agentId };
 }
 
-function createSoulToolHandler({ store, scheduler = null, eventHooks = null, reflector = null, leisure = null, worksRoot = null, clock = Date.now } = {}) {
+function createSoulToolHandler({
+  store,
+  scheduler = null,
+  eventHooks = null,
+  reflector = null,
+  leisure = null,
+  proactiveDeliverer = null,
+  onManagedShareReceipt = null,
+  worksRoot = null,
+  clock = Date.now
+} = {}) {
   if (!store) throw new TypeError('store is required');
+
+  function shouldEmitWorkCompleted(work, agentId) {
+    if (!work || work.status !== 'active') return false;
+    if (work.stage !== 'completed' || work.origin_kind !== 'original') return false;
+    if (work.verified !== 1 || work.shared_at !== null) return false;
+    const meta = store.getMeta(agentId);
+    if (meta && meta.leisure_share_enabled === 0) return false;
+    return true;
+  }
 
   function handleAffect(agentId, args, now) {
     const action = String(args.action || 'set').trim().toLowerCase();
@@ -55,9 +87,9 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       return ok({ command: 'affect', action: mode, id: updated.id, mood: updated.mood_label });
     }
 
-    const mood = String(args.mood || args.emotion || '').trim();
+    const mood = String(args.mood || args.emotion || args.label || '').trim();
     if (!mood) return fail('记录情绪需要提供 mood 参数');
-    const reason = String(args.reason || args.trigger || '').trim();
+    const reason = String(args.reason || args.note || args.summary || args.trigger || args.cause || args.text || '').trim();
     const row = store.addAffect({
       agentId,
       conversationId,
@@ -113,6 +145,7 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
         id: args.id ? String(args.id).trim() : undefined,
         category: args.category ? String(args.category).trim() : undefined,
         key: args.key ? String(args.key).trim() : undefined,
+        value: args.value !== undefined ? String(args.value).trim() : undefined,
         scope: args.scope ? String(args.scope).trim() : undefined,
         userConfirmed,
         now
@@ -127,7 +160,7 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       }
       if (res.status === 'not_found') return fail('未找到可撤销的匹配记录');
       store.markSoulWrite(agentId, now);
-      return ok({ command: 'remember', action: 'revoked', id: res.fact.id, key: res.fact.key });
+      return ok({ command: 'remember', action: 'revoked', id: res.fact.id, key: res.fact.key, value: res.fact.value });
     }
 
     const key = String(args.key || '').trim();
@@ -136,15 +169,18 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
 
     const category = String(args.category || 'fact').trim();
     const scope = String(args.scope || 'global').trim() || 'global';
+    const mode = args.mode ? String(args.mode).trim().toLowerCase() : 'auto';
     const tempHours = Number(args.temporaryHours);
     const validUntil = Number.isFinite(tempHours) && tempHours > 0 ? now + Math.round(tempHours * HOUR_MS) : null;
 
     const res = store.setFact({
+      id: args.id ? String(args.id).trim() : null,
       agentId,
       category,
       key,
       value,
       scope,
+      mode,
       source: String(args.source || 'conversation').trim(),
       isProtected: parseBool(args.protected),
       validUntil,
@@ -197,13 +233,13 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
     }
 
     if (action === 'open' || action === 'create') {
-      const title = String(args.title || '').trim();
+      const title = String(args.title || args.topic || '').trim();
       if (!title) return fail('open thread 需要提供 title');
       const row = store.openThread({
         agentId,
         conversationId,
         title,
-        summary: args.summary || '',
+        summary: args.summary || args.note || args.reason || args.text || '',
         kind: args.kind || 'follow_up',
         followUpAfterHours: args.followUpAfterHours,
         expireDays: Number(args.expireDays) > 0 ? Number(args.expireDays) : 30,
@@ -219,7 +255,7 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
     if (action === 'update') {
       const row = store.updateThread(agentId, threadId, {
         title: args.title,
-        summary: args.summary,
+        summary: args.summary ?? args.note ?? args.text,
         followUpAfterHours: args.followUpAfterHours
       }, now);
       if (!row) return fail(`未找到属于 ${agentId} 的事项: ${threadId}`);
@@ -251,25 +287,34 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       const items = store.listPendingPills(agentId);
       return ok({ command: 'pill', count: items.length, items: items.map((p) => ({ id: p.id, text: p.text, source: p.source })) });
     }
-    const text = String(args.text || '').trim();
+    const text = String(args.text || args.note || args.summary || args.contentText || args.value || '').trim();
     if (!text) return fail('pill 需要提供 text（单轮提醒内容）');
     const source = args.source === 'self' ? 'self' : 'user';
     const row = store.addPill(agentId, text, source, now);
     return ok({ command: 'pill', action: 'queued', id: row.id, text: row.text, source: row.source, note: '将于下一次回复注入一次后自动清除。' });
   }
 
-  function handleExperience(agentId, args, now) {
+  function handleExperience(agentId, args, now, directContext = {}) {
     const action = String(args.action || 'add').trim().toLowerCase();
     if (action === 'list') {
       const items = store.listExperiences(agentId, { statuses: args.includeRetired ? ['active', 'trial', 'retired'] : ['active', 'trial'] });
       return ok({ command: 'experience', count: items.length, items });
     }
+    if (action === 'preview_audit') {
+      const preview = previewExperienceAudit(store, agentId);
+      return ok({ command: 'experience', action: 'preview_audit', ...preview });
+    }
     if (action === 'support') {
       const id = String(args.id || '').trim();
       if (!id) return fail('support 需要提供 id');
+      const skipInterval = args.respectInterval === false || args.respectInterval === 'false';
+      const sourceKey = args.sourceKey
+        ? String(args.sourceKey).trim()
+        : (directContext?.conversationId ? `conv:${directContext.conversationId}` : '');
       const res = store.supportExperience(agentId, id, {
-        evidenceNote: args.note || args.evidenceNote || '',
-        minIntervalMs: parseBool(args.respectInterval) ? undefined : 0,
+        evidenceNote: args.note || args.evidenceNote || args.counterNote || args.reason || args.summary || '',
+        sourceKey,
+        minIntervalMs: skipInterval ? 0 : undefined,
         now
       });
       if (!res) return fail(`未找到可印证的经验记录: ${id}`);
@@ -280,13 +325,14 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
         id: res.experience.id,
         status: res.experience.status,
         supportCount: res.experience.support_count,
-        incremented: res.incremented
+        incremented: res.incremented,
+        reason: res.reason || null
       });
     }
     if (action === 'promote') {
       const id = String(args.id || '').trim();
       if (!id) return fail('promote 需要提供 id');
-      const row = store.promoteExperience(agentId, id, args.note || args.evidenceNote || '', now);
+      const row = store.promoteExperience(agentId, id, args.note || args.evidenceNote || args.counterNote || args.reason || args.summary || '', now);
       if (!row) return fail(`未找到经验记录: ${id}`);
       store.markSoulWrite(agentId, now);
       return ok({ command: 'experience', action: 'promoted', id: row.id, status: row.status, supportCount: row.support_count });
@@ -294,19 +340,37 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
     if (action === 'retire') {
       const id = String(args.id || '').trim();
       if (!id) return fail('retire 需要提供 id');
-      const row = store.retireExperience(agentId, id, args.note || args.counterNote || '', now);
+      const row = store.retireExperience(agentId, id, args.note || args.evidenceNote || args.counterNote || args.reason || args.summary || '', now);
       if (!row) return fail(`未找到经验记录: ${id}`);
       store.markSoulWrite(agentId, now);
       return ok({ command: 'experience', action: 'retired', id: row.id, status: row.status });
     }
-    const guidance = String(args.guidance || args.behavior || '').trim();
+    if (action === 'restore') {
+      const id = String(args.id || '').trim();
+      if (!id) return fail('restore 需要提供 id');
+      const row = store.restoreExperience(agentId, id, args.note || '恢复历史经验', now);
+      if (!row) return fail(`未找到可恢复的已撤回经验: ${id}`);
+      store.markSoulWrite(agentId, now);
+      return ok({ command: 'experience', action: 'restored', id: row.id, status: row.status, supportCount: row.support_count });
+    }
+    const guidance = String(args.guidance || args.behavior || args.value || args.text || '').trim();
     if (!guidance) return fail('experience add 需要提供 guidance');
+    const scene = String(args.scene || 'global').trim();
+    const triggerCue = args.trigger || args.triggerCue || '';
+    const admission = assessExperienceAdmission({ scene, triggerCue, guidance });
+    if (!admission.allowed) {
+      return fail('习惯库仅收录影响人格、相处方式或长期处事取舍的行为原则；具体开发命令、文件路径、参数或一次性操作请记入文档或知识日记，无需写入习惯库。', { reason: admission.reason });
+    }
+    const sourceKey = args.sourceKey
+      ? String(args.sourceKey).trim()
+      : (directContext?.conversationId ? `conv:${directContext.conversationId}` : '');
     const row = store.addExperience({
       agentId,
-      scene: String(args.scene || 'global').trim(),
-      triggerCue: args.trigger || args.triggerCue || '',
+      scene,
+      triggerCue,
       guidance,
-      evidenceNote: args.note || args.evidenceNote || '',
+      evidenceNote: args.note || args.evidenceNote || args.reason || args.summary || '',
+      sourceKey,
       status: args.status === 'active' ? 'active' : 'trial',
       now
     });
@@ -322,14 +386,14 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       return ok({ command: 'interest', interests, works });
     }
     if (action === 'add') {
-      const topic = String(args.topic || '').trim();
+      const topic = String(args.topic || args.title || '').trim();
       if (!topic) return fail('interest add 需要提供 topic');
       const res = store.addInterest({
         agentId,
         topic,
         question: args.question || '',
         origin: args.origin || 'self',
-        progressNote: args.progressNote || args.progress || '',
+        progressNote: args.progressNote || args.progress || args.note || args.summary || '',
         nextStep: args.nextStep || '',
         now
       });
@@ -345,7 +409,7 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       const statusMap = { pause: 'paused', archive: 'archived', activate: 'active' };
       const res = store.updateInterest(agentId, id, {
         ...(statusMap[action] ? { status: statusMap[action] } : {}),
-        progressNote: args.progressNote ?? args.progress,
+        progressNote: args.progressNote ?? args.progress ?? args.note ?? args.summary,
         nextStep: args.nextStep,
         question: args.question
       }, now);
@@ -363,7 +427,7 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
       if (args.fileName && worksRoot) {
         const saved = writeWorkDrawerFile({ worksRoot, agentId, fileName: args.fileName, content: contentText });
         artifactPath = saved.fullPath;
-        verified = true;
+        verified = typeof args.verified === 'boolean' ? args.verified : undefined;
       }
       const row = store.addWork({
         agentId,
@@ -371,28 +435,36 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
         title,
         kind: args.kind || 'note',
         artifactPath,
-        summary: args.summary || '',
+        summary: args.summary || args.note || args.reason || '',
         stage: args.stage || 'completed',
         originKind: args.originKind || 'original',
         contentText,
+        sharePolicy: args.sharePolicy || 'normal',
         verified,
         version: args.version || 1,
         now
       });
-      eventHooks?.onWorkCreated?.({ agentId, title: row.title });
+      if (shouldEmitWorkCompleted(row, agentId)) {
+        eventHooks?.onWorkCreated?.({ agentId, title: row.title });
+      }
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'work_added', work: row });
     }
     if (action === 'update_work') {
       const workId = String(args.workId || args.id || '').trim();
       if (!workId) return fail('update_work 需要提供 workId');
+      const prevWork = store.listWorks(agentId, { includeWithdrawn: true }).find((w) => w.id === workId) || null;
       const contentText = args.contentText ?? args.content;
       let artifactPath = args.artifactPath ?? args.path;
       let verified;
       if (args.fileName && worksRoot) {
-        const saved = writeWorkDrawerFile({ worksRoot, agentId, fileName: args.fileName, content: contentText ?? '' });
+        const existingDrawerContent = (contentText === undefined && prevWork?.artifact_path)
+          ? readWorkDrawerFile({ worksRoot, agentId, targetPath: prevWork.artifact_path })?.content
+          : undefined;
+        const fileBody = contentText ?? existingDrawerContent ?? prevWork?.content_text ?? '';
+        const saved = writeWorkDrawerFile({ worksRoot, agentId, fileName: args.fileName, content: fileBody });
         artifactPath = saved.fullPath;
-        verified = true;
+        verified = typeof args.verified === 'boolean' ? args.verified : undefined;
       }
       const row = store.updateWork(agentId, workId, {
         title: args.title,
@@ -402,10 +474,15 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
         stage: args.stage,
         originKind: args.originKind,
         contentText,
+        sharePolicy: args.sharePolicy,
+        resetShareOnNewVersion: parseBool(args.resetShareOnNewVersion),
         verified,
         version: args.version
       }, now);
       if (!row) return fail(`未找到作品记录: ${workId}`);
+      if (!shouldEmitWorkCompleted(prevWork, agentId) && shouldEmitWorkCompleted(row, agentId)) {
+        eventHooks?.onWorkCreated?.({ agentId, title: row.title });
+      }
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'work_updated', work: row });
     }
@@ -518,31 +595,210 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
     if (action === 'continue') {
       const topic = String(args.topic || args.title || '').trim();
       if (!topic) return fail('leisure continue 需要提供 topic');
-      const existing = store.listPendingContinuations(agentId)[0];
-      const requestedDepth = Number(args.chainDepth);
-      const chainDepth = Number.isFinite(requestedDepth) && requestedDepth > 0
-        ? Math.floor(requestedDepth)
-        : (existing ? existing.chain_depth + 1 : 1);
+      const hasExplicitDepth = args.chainDepth !== undefined && args.chainDepth !== null && String(args.chainDepth).trim() !== '';
+      const explicitDepth = hasExplicitDepth && Number.isFinite(Number(args.chainDepth)) && Number(args.chainDepth) > 0
+        ? Math.floor(Number(args.chainDepth))
+        : null;
+      const activeCont = leisure?.getActiveContinuation?.(agentId) || null;
+      const activeRunDepth = activeCont?.chainDepth ?? (leisure?.getActiveContinuationDepth?.(agentId) || 0);
       const res = store.scheduleLeisureContinuation({
         agentId,
         topic,
         note: args.note || args.summary || '',
         afterHours: args.afterHours ?? 0.5,
-        chainDepth,
+        chainDepth: explicitDepth,
+        activeRunDepth,
+        activeContinuationId: activeCont?.id || null,
         now
       });
       if (res.status === 'max_depth_reached') {
         return fail(`续约深度已达上限（最多 ${res.maxDepth} 次），请先沉淀或自然放下。`, { maxDepth: res.maxDepth });
       }
+      if (res.status === 'queue_full') {
+        const listText = (res.pending || []).map((p) => p.topic).join('、');
+        return fail(`待续小书签已满（最多并存 ${res.maxPending} 条：${listText}），请先完成或取消其中一条再新增。`, { maxPending: res.maxPending });
+      }
       leisure?.notifyContinuationScheduled?.(res.continuation);
       store.markSoulWrite(agentId, now);
-      return ok({ command: 'leisure', action: 'continuation_scheduled', continuation: res.continuation });
+      return ok({
+        command: 'leisure',
+        action: 'continuation_scheduled',
+        updatedExisting: Boolean(res.updatedExisting),
+        continuation: res.continuation
+      });
     }
     if (action === 'cancel_continue' || action === 'cancel') {
       const cancelled = store.cancelLeisureContinuation(agentId, args.id || null, now);
       return ok({ command: 'leisure', action: 'continuation_cancelled', cancelled });
     }
     return fail(`不支持的 leisure action: ${action}（支持 status / record / continue / cancel_continue）`);
+  }
+
+  async function handleShare(agentId, args, now) {
+    const title = String(args.title || args.topicName || args.topic_name || '').trim();
+    const message = String(args.message || args.initialMessage || args.initial_message || args.content || '').trim();
+    const workId = String(args.workId || args.work_id || '').trim() || null;
+    const isLeisureSource = String(args.source || '').trim().toLowerCase() === 'leisure'
+      || Boolean(leisure?.isAgentRunning?.(agentId));
+
+    if (!title || !message) {
+      return fail('share 需要提供 title（新话题标题）和 message（分享正文）');
+    }
+
+    const meta = store.getMeta(agentId);
+    if (meta && meta.paused === 1) {
+      return fail('当前成员已暂停 TimeGrain，已阻止外发。', { statusReason: 'paused' });
+    }
+
+    const inFlightRes = scheduler?.getInFlightReservation?.(agentId) || null;
+    if (inFlightRes && inFlightRes.consumed) {
+      return fail('本次主动唤醒已处理过新话题投递，请勿在同一次唤醒内重复创建。', { statusReason: 'already_handled_in_wakeup' });
+    }
+
+    // Pre-flight permission & budget checks BEFORE calling TopicSponsor -> CreateTopic (R22.4 / R22.5)
+    if (isLeisureSource) {
+      const lPerm = leisure?.checkSharePermission?.(agentId, now);
+      if (lPerm && !lPerm.allowed) {
+        return fail(`当前不允许在闲暇中主动分享（${lPerm.reason}）。`, { statusReason: lPerm.reason });
+      }
+    }
+    if (scheduler?.checkShareGate) {
+      const gate = scheduler.checkShareGate(agentId, now, { ignoreInFlight: Boolean(inFlightRes) });
+      if (!gate.allowed) {
+        return fail(`主动联系门槛未通过（${gate.reason}），未创建新话题。`, { statusReason: gate.reason });
+      }
+    }
+
+    let work = null;
+    if (workId) {
+      const found = store.listWorks(agentId, { includeWithdrawn: true }).find((w) => w.id === workId);
+      if (!found || found.status !== 'active') return fail('未找到可分享的作品');
+      work = typeof store.reverifyWork === 'function' ? store.reverifyWork(agentId, workId, now) : found;
+      if (work.stage !== 'completed' || work.origin_kind !== 'original' || work.verified !== 1) {
+        return fail('仅已核验的原创完稿允许正式分享。', { statusReason: 'work_not_shareable' });
+      }
+      if (work.shared_at === -1) {
+        return fail('该作品设为「只留给自己」，已阻止外发。', { statusReason: 'work_private' });
+      }
+      if (work.shared_at > 0) {
+        return fail('该作品此前已分享过。', { statusReason: 'work_already_shared' });
+      }
+      if (store.hasUnresolvedProactiveForRef?.(agentId, 'share', workId, { excludeId: inFlightRes?.entryId || null })) {
+        return fail('该作品已有进行中、已发送或待对账的分享记录，已防止重复发送。', { statusReason: 'duplicate_or_unknown' });
+      }
+    }
+
+    if (typeof proactiveDeliverer !== 'function') {
+      return fail('当前环境未接入 TopicSponsor CreateTopic 投递通道。', { statusReason: 'channel_unavailable' });
+    }
+
+    const kind = workId ? 'share' : (isLeisureSource ? 'leisure_share' : 'share');
+
+    // Inside a scheduler wakeup, reuse the scheduler's in-flight reservation (avoid self-deadlock & double budget burn).
+    if (inFlightRes) {
+      const outcome = await proactiveDeliverer({
+        agentId,
+        topicName: title,
+        initialMessage: message
+      });
+      if (outcome.status === 'sent' || outcome.status === 'unknown') {
+        scheduler?.markInFlightConsumed?.(agentId);
+      }
+      if (outcome.status === 'sent') {
+        if (workId && work) {
+          store.markWorkShared(agentId, workId, clock(), { expectedVersion: work.version || 1 });
+        }
+        if (typeof onManagedShareReceipt === 'function') {
+          onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+        }
+        store.markSoulWrite(agentId, clock());
+        return ok({
+          command: 'share',
+          action: 'created',
+          status: 'sent',
+          topicId: outcome.topicId,
+          topicName: outcome.topicName || title,
+          recordId: outcome.recordId || null,
+          workId
+        });
+      }
+      if (typeof onManagedShareReceipt === 'function') {
+        onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+      }
+      return fail(
+        outcome.status === 'unknown'
+          ? '新话题创建结果不确定，已保留待对账状态（请勿盲目重发）。'
+          : `创建新话题未成功：${outcome.error || outcome.status}`,
+        { deliveryStatus: outcome.status, error: outcome.error || null }
+      );
+    }
+
+    // Standalone share / leisure share: deterministic local-day dedup key (with 6h single retry on definite failure).
+    const baseKey = workId
+      ? `share:${agentId}:${workId}:v${work.version || 1}`
+      : `${kind}:${agentId}:${localDateKey(now)}:${normShareTitleKey(title)}`;
+    let dedupKey = baseKey;
+    const baseInfo = store.getProactiveDedupInfo?.(baseKey);
+    if (baseInfo) {
+      if (baseInfo.status === 'failed' && now - baseInfo.created_at >= 6 * HOUR_MS) {
+        dedupKey = `${baseKey}:retry1`;
+      } else {
+        return fail('相同分享已预留或处理过，已防止重复创建话题。', { statusReason: 'duplicate' });
+      }
+    }
+
+    const reserved = store.reserveProactive({
+      agentId,
+      kind,
+      dedupKey,
+      refId: workId,
+      summary: title,
+      now
+    });
+    if (!reserved.reserved) {
+      return fail('相同分享已预留或处理过，已防止重复创建话题。', { statusReason: 'duplicate' });
+    }
+
+    const outcome = await proactiveDeliverer({
+      agentId,
+      topicName: title,
+      initialMessage: message
+    });
+    store.finishProactive(reserved.entry.id, outcome.status, clock(), {
+      topicId: outcome.topicId || null,
+      recordId: outcome.recordId || null,
+      error: outcome.error || null
+    });
+
+    if (outcome.status === 'sent') {
+      if (workId && work) {
+        store.markWorkShared(agentId, workId, clock(), { expectedVersion: work.version || 1 });
+      }
+      eventHooks?.onProactiveSent?.({ agentId, kind });
+      if (typeof onManagedShareReceipt === 'function') {
+        onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+      }
+      store.markSoulWrite(agentId, clock());
+      return ok({
+        command: 'share',
+        action: 'created',
+        status: 'sent',
+        topicId: outcome.topicId,
+        topicName: outcome.topicName || title,
+        recordId: outcome.recordId || null,
+        workId
+      });
+    }
+
+    if (typeof onManagedShareReceipt === 'function') {
+      onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+    }
+    return fail(
+      outcome.status === 'unknown'
+        ? '新话题创建结果不确定，已保留待对账状态（请勿盲目重发）。'
+        : `创建新话题未成功：${outcome.error || outcome.status}`,
+      { deliveryStatus: outcome.status, error: outcome.error || null }
+    );
   }
 
   function handleInspect(agentId, now) {
@@ -642,11 +898,14 @@ function createSoulToolHandler({ store, scheduler = null, eventHooks = null, ref
         case 'remember': return handleRemember(agentId, rawArgs, now);
         case 'thread': return handleThread(agentId, rawArgs, now);
         case 'pill': return handlePill(agentId, rawArgs, now);
-        case 'experience': return handleExperience(agentId, rawArgs, now);
+        case 'experience': return handleExperience(agentId, rawArgs, now, directContext);
         case 'interest': return handleInterest(agentId, rawArgs, now);
         case 'milestone': return handleMilestone(agentId, rawArgs, now);
         case 'metabolism': return handleMetabolism(agentId, rawArgs, now);
         case 'leisure': return handleLeisure(agentId, rawArgs, now);
+        case 'share':
+        case 'proactive_share':
+          return handleShare(agentId, rawArgs, now);
         case 'reflect': {
           if (!reflector) return fail('反刍器尚未启用');
           const report = await reflector.reflectAgent(agentId, {

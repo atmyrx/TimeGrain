@@ -7,15 +7,88 @@ const coreAffect = require('./core/affect');
 const { injectContext, findSlots } = require('./core/inject');
 const { resolveRequestIdentity, cleanName } = require('./core/identity');
 const { detectScene, renderSoulContext } = require('./core/context');
-const { openSoulDb } = require('./store/db');
+const {
+  inspectQueryCleanup,
+  buildCleanSearchQuery,
+  buildFactRetrievalView,
+  extractRecalledDiaryContext
+} = require('./core/cognition-view');
+const { openSoulDb, isSingletonPreferenceKey } = require('./store/db');
 const { createSoulToolHandler } = require('./services/soul-tool');
 const { createMemoryBridge } = require('./services/memory-bridge');
-const { createScheduler } = require('./services/scheduler');
+const { createScheduler, finiteNum } = require('./services/scheduler');
 const { createEventHooks } = require('./services/event-hooks');
 const { createReflector } = require('./services/reflector');
 const { createLeisureEngine, loadToolCallRecordStore, queryRecentToolCalls } = require('./services/leisure');
+const { extractCreateTopicBlock, verifyCreateTopicRecord, executeManagedCreateTopic } = require('./services/proactive-delivery');
 const { runMetabolism, applyMetabolismProposal } = require('./services/metabolism');
-const createAgentSoulV8Router = require('./routes/admin');
+const createTimeGrainRouter = require('./routes/admin');
+
+function pickCfg(cfg, suffix) {
+  const tgKey = `TIMEGRAIN_${suffix}`;
+  if (cfg && cfg[tgKey] !== undefined) return cfg[tgKey];
+  const oldKey = `AGENTSOUL_${suffix}`;
+  if (cfg && cfg[oldKey] !== undefined) return cfg[oldKey];
+  return undefined;
+}
+
+function hasCfg(obj, suffix) {
+  return Boolean(obj && (obj[`TIMEGRAIN_${suffix}`] !== undefined || obj[`AGENTSOUL_${suffix}`] !== undefined));
+}
+
+function getFileMtimeMax(filePath) {
+  let maxMs = 0;
+  for (const suffix of ['', '-wal']) {
+    try {
+      const s = fs.statSync(`${filePath}${suffix}`);
+      if (s.isFile() && s.mtimeMs > maxMs) maxMs = s.mtimeMs;
+    } catch {
+      // ignore missing file
+    }
+  }
+  return maxMs;
+}
+
+async function syncLegacyV8DataIfNewer(pluginDir, targetDbPath) {
+  const legacyDir = path.resolve(pluginDir, '..', 'AgentSoulV8', 'data');
+  const legacyDbPath = path.join(legacyDir, 'agentsoul.sqlite');
+  if (!fs.existsSync(legacyDbPath)) return false;
+
+  const legacyMtime = getFileMtimeMax(legacyDbPath);
+  const targetMtime = getFileMtimeMax(targetDbPath);
+  const shouldSyncDb = !fs.existsSync(targetDbPath) || legacyMtime > targetMtime + 100;
+  if (shouldSyncDb) {
+    fs.mkdirSync(path.dirname(targetDbPath), { recursive: true });
+    const Database = require('better-sqlite3');
+    const src = new Database(legacyDbPath, { readonly: true, fileMustExist: true });
+    try {
+      await src.backup(targetDbPath);
+      console.log(`[TimeGrain] Synced newer legacy SQLite from ${legacyDbPath} -> ${targetDbPath}`);
+    } finally {
+      src.close();
+    }
+  }
+
+  const legacyWorks = path.join(legacyDir, 'works');
+  const targetWorks = path.join(path.dirname(targetDbPath), 'works');
+  if (fs.existsSync(legacyWorks)) {
+    const copyMissingOrNewer = (srcDir, dstDir) => {
+      fs.mkdirSync(dstDir, { recursive: true });
+      for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        const s = path.join(srcDir, entry.name);
+        const d = path.join(dstDir, entry.name);
+        if (entry.isDirectory()) copyMissingOrNewer(s, d);
+        else if (entry.isFile()) {
+          const sm = fs.statSync(s).mtimeMs;
+          const dm = fs.existsSync(d) ? fs.statSync(d).mtimeMs : 0;
+          if (!fs.existsSync(d) || sm > dm + 100) fs.copyFileSync(s, d);
+        }
+      }
+    };
+    copyMissingOrNewer(legacyWorks, targetWorks);
+  }
+  return shouldSyncDb;
+}
 
 function toBool(value, fallback = false) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -69,28 +142,63 @@ function loadEnvFile(envPath) {
 
 const QUIET_SKIP_RE = /\[\[QuietSkip\]\]/i;
 
-function createVcpAgentDispatcher(dependencies = {}, { projectRoot = '', toolCallRecordStore = null, clock = Date.now } = {}) {
+function createVcpAgentDispatcher(
+  dependencies = {},
+  {
+    projectRoot = '',
+    toolCallRecordStore = null,
+    proactiveDeliverer = null,
+    consumeManagedShareReceipt = null,
+    clock = Date.now
+  } = {}
+) {
   return async ({ agentId, prompt }) => {
     const agentAssistant = dependencies?.pluginManager?.getServiceModule?.('AgentAssistant');
     if (!agentAssistant || typeof agentAssistant.processToolCall !== 'function') {
-      return false;
+      return { status: 'failed', delivered: false, error: 'agent_assistant_unavailable' };
     }
     const startedAt = clock();
-    const fullPrompt = `${prompt}\n\n（若真有想说的话，请用你平时的方式调用 TopicSponsor 联系主人；若此刻没什么可说的，安静回复 [[QuietSkip]] 即可，不必勉强发送。）`;
+    const fullPrompt = `${prompt}\n\n（若真有想说的话，正式联系主人统一开独立新话题：可调用 TimeGrain(command="share", title="话题标题", message="正文")，或直接输出 <<<[CREATE_TOPIC]>>>{"topic_name":"话题标题","initial_message":"正文"}<<<[END_CREATE_TOPIC]>>>，或调用 TopicSponsor(command="CreateTopic")；若此刻没什么可说的，安静回复 [[QuietSkip]] 即可，不必勉强发送。）`;
     const result = await agentAssistant.processToolCall({
       agent_name: agentId,
       prompt: fullPrompt,
-      maid: 'AgentSoul',
+      maid: 'TimeGrain',
       temporary_contact: 'true'
     });
     const endNow = clock();
     if (result && typeof result === 'object' && result.status === 'error') {
-      return false;
+      return { status: 'failed', delivered: false, error: String(result.error || result.message || 'dispatch_error') };
     }
     const text = typeof result === 'string' ? result : String(result?.result || result?.message || '');
     if (QUIET_SKIP_RE.test(text)) {
-      return false;
+      return { status: 'skipped', delivered: false };
     }
+
+    // 1. Same-turn verified receipt produced via AgentSoul(command="share") — zero double-send!
+    const managedReceipt = typeof consumeManagedShareReceipt === 'function'
+      ? consumeManagedShareReceipt(agentId, startedAt - 1000)
+      : null;
+    if (managedReceipt) {
+      return {
+        status: managedReceipt.status || (managedReceipt.delivered ? 'sent' : 'failed'),
+        delivered: Boolean(managedReceipt.delivered),
+        topicId: managedReceipt.topicId || null,
+        recordId: managedReceipt.recordId || null,
+        error: managedReceipt.error || null
+      };
+    }
+
+    // 2. Structured CreateTopic intent block -> single managed execution
+    const block = extractCreateTopicBlock(text);
+    if (block && typeof proactiveDeliverer === 'function') {
+      return proactiveDeliverer({
+        agentId,
+        topicName: block.topicName,
+        initialMessage: block.initialMessage
+      });
+    }
+
+    // 3. Verify direct TopicSponsor(CreateTopic) record if toolCallRecordStore is enabled
     const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
     const toolQuery = queryRecentToolCalls(recStore, {
       agentId,
@@ -98,9 +206,22 @@ function createVcpAgentDispatcher(dependencies = {}, { projectRoot = '', toolCal
       untilMs: endNow + 1000
     });
     if (toolQuery.available) {
-      return toolQuery.tools.some((t) => /^(?:TopicSponsor|AgentMessage)$/i.test(t));
+      for (const rec of toolQuery.records) {
+        const chk = verifyCreateTopicRecord(rec, agentId);
+        if (chk.verified) {
+          return {
+            status: 'sent',
+            delivered: true,
+            topicId: chk.topicId,
+            recordId: chk.recordId || null
+          };
+        }
+      }
+      return { status: 'skipped', delivered: false };
     }
-    return true;
+
+    // D09 / R22: Never blindly treat missing receipt / unavailable record store as delivered.
+    return { status: 'skipped', delivered: false, error: 'no_verified_create_topic_receipt' };
   };
 }
 
@@ -113,13 +234,13 @@ function createVcpLeisureDispatcher(dependencies = {}) {
     return agentAssistant.processToolCall({
       agent_name: agentId,
       prompt,
-      maid: 'AgentSoul',
+      maid: 'TimeGrain',
       temporary_contact: 'true'
     });
   };
 }
 
-function createAgentSoulPlugin(options = {}) {
+function createTimeGrainPlugin(options = {}) {
   let store = null;
   let toolHandler = null;
   let memoryBridge = null;
@@ -131,8 +252,31 @@ function createAgentSoulPlugin(options = {}) {
   let hostDependencies = {};
   let initialized = false;
   const recentSkips = [];
+  const recentRecallDiagnostics = new Map(); // agentId -> bounded array (max 20)
   const inFlightPills = new Set();
+  const lastLoggedInjectionByAgent = new Map();
+  let reqSeq = 0;
   const clock = typeof options.clock === 'function' ? options.clock : Date.now;
+
+  const MAX_DIAG_AGENTS = 32;
+  function recordRecallDiagnostic(agentId, summary) {
+    if (!agentId || !summary) return;
+    try {
+      if (typeof options.onRecallDiagnostic === 'function') {
+        options.onRecallDiagnostic(summary);
+      }
+      if (!recentRecallDiagnostics.has(agentId) && recentRecallDiagnostics.size >= MAX_DIAG_AGENTS) {
+        const oldestKey = recentRecallDiagnostics.keys().next().value;
+        if (oldestKey !== undefined) recentRecallDiagnostics.delete(oldestKey);
+      }
+      const list = recentRecallDiagnostics.get(agentId) || [];
+      list.push(summary);
+      if (list.length > 20) list.splice(0, list.length - 20);
+      recentRecallDiagnostics.set(agentId, list);
+    } catch {
+      // Diagnostic errors must NEVER block normal chat (A52).
+    }
+  }
 
   function recordSkip({ agentId = null, reason, scene = null, detail = null }) {
     recentSkips.push({ at: clock(), agentId, reason, scene, detail });
@@ -143,51 +287,108 @@ function createAgentSoulPlugin(options = {}) {
     if (initialized) await shutdown();
     hostDependencies = dependencies || {};
 
+    const normalizeEnvLayer = (raw = {}) => {
+      const out = {};
+      for (const [k, v] of Object.entries(raw || {})) {
+        if (k.startsWith('AGENTSOUL_')) out[`TIMEGRAIN_${k.slice('AGENTSOUL_'.length)}`] = v;
+      }
+      for (const [k, v] of Object.entries(raw || {})) {
+        if (!k.startsWith('AGENTSOUL_')) out[k] = v;
+      }
+      return out;
+    };
     const fileConfig = loadEnvFile(path.join(__dirname, 'config.env'));
-    const cfg = { ...fileConfig, ...initialConfig };
-    const debug = toBool(cfg.AGENTSOUL_DEBUG, false);
-    const dbPath = options.dbPath || cfg.AGENTSOUL_DB_PATH || path.join(__dirname, 'data', 'agentsoul.sqlite');
-    const enabledAgents = parseList(cfg.AGENTSOUL_ENABLED_AGENTS);
+    const cfg = { ...normalizeEnvLayer(fileConfig), ...normalizeEnvLayer(initialConfig) };
+    const debug = toBool(pickCfg(cfg, 'DEBUG'), false);
+    const explicitDbPath = options.dbPath || pickCfg(cfg, 'DB_PATH');
+    const dbPath = explicitDbPath || path.join(__dirname, 'data', 'timegrain.sqlite');
+    if (!explicitDbPath && dbPath !== ':memory:') {
+      try {
+        await syncLegacyV8DataIfNewer(__dirname, dbPath);
+      } catch (syncErr) {
+        console.warn('[TimeGrain] Legacy SQLite delta-sync skipped:', syncErr.message);
+      }
+    }
+    const enabledAgents = parseList(pickCfg(cfg, 'ENABLED_AGENTS'));
 
     runtimeConfig = {
       debug,
       dbPath,
       enabledAgents,
-      budget: Math.max(100, Math.min(4096, Math.round(toNum(cfg.AGENTSOUL_CONTEXT_BUDGET, 1100)))),
-      driftInterval: Math.max(0, Math.round(toNum(cfg.AGENTSOUL_DRIFT_CHECK_TURNS, 20))),
-      reflectNudgeTurns: Math.max(0, Math.round(toNum(cfg.AGENTSOUL_REFLECT_NUDGE_TURNS, 8))),
-      reflectEnabled: toBool(cfg.AGENTSOUL_REFLECT_ENABLED, false),
-      mentionCooldownHours: Math.max(0, toNum(cfg.AGENTSOUL_MENTION_COOLDOWN_HOURS, 4)),
-      proactiveEnabled: toBool(cfg.AGENTSOUL_PROACTIVE_ENABLED, false),
-      leisureEnabled: toBool(cfg.AGENTSOUL_LEISURE_ENABLED, false)
+      budget: Math.max(100, Math.min(4096, Math.round(toNum(pickCfg(cfg, 'CONTEXT_BUDGET'), 1100)))),
+      driftInterval: Math.max(0, Math.round(toNum(pickCfg(cfg, 'DRIFT_CHECK_TURNS'), 20))),
+      reflectNudgeTurns: Math.max(0, Math.round(toNum(pickCfg(cfg, 'REFLECT_NUDGE_TURNS'), 8))),
+      reflectEnabled: toBool(pickCfg(cfg, 'REFLECT_ENABLED'), false),
+      mentionCooldownHours: Math.max(0, toNum(pickCfg(cfg, 'MENTION_COOLDOWN_HOURS'), 4)),
+      proactiveEnabled: toBool(pickCfg(cfg, 'PROACTIVE_ENABLED'), false),
+      leisureEnabled: toBool(pickCfg(cfg, 'LEISURE_ENABLED'), false),
+      detailedRecallDiagnostics: toBool(pickCfg(cfg, 'RECALL_DIAGNOSTICS_DETAIL'), false)
     };
 
-    store = openSoulDb(dbPath, { clock });
+    const worksRoot = options.worksDir || (dbPath !== ':memory:' ? path.join(path.dirname(dbPath), 'works') : null);
+    store = openSoulDb(dbPath, {
+      clock,
+      allowedArtifactRoots: worksRoot ? [worksRoot] : []
+    });
 
     const projectRoot = options.projectRoot || path.resolve(__dirname, '..', '..');
-    memoryBridge = createMemoryBridge(dependencies?.contextBridge || null);
+    const managedShareReceipts = new Map();
+    const recordManagedShareReceipt = (agentId, receipt) => {
+      if (!agentId || !receipt) return;
+      const list = managedShareReceipts.get(agentId) || [];
+      list.push(receipt);
+      if (list.length > 10) list.splice(0, list.length - 10);
+      managedShareReceipts.set(agentId, list);
+    };
+    const consumeManagedShareReceipt = (agentId, sinceMs = 0) => {
+      const list = managedShareReceipts.get(agentId);
+      if (!list || list.length === 0) return null;
+      const idx = list.findIndex((r) => (r?.at || 0) >= sinceMs);
+      if (idx === -1) return null;
+      const [picked] = list.splice(idx, 1);
+      return picked;
+    };
+    const proactiveDeliverer = options.proactiveDeliverer || (
+      dependencies?.pluginManager
+        ? ({ agentId, topicName, initialMessage }) => executeManagedCreateTopic({
+            pluginManager: dependencies.pluginManager,
+            toolCallRecordStore: options.toolCallRecordStore || null,
+            projectRoot,
+            agentId,
+            topicName,
+            initialMessage,
+            clock
+          })
+        : null
+    );
+
+    memoryBridge = createMemoryBridge(dependencies?.contextBridge || null, options.memoryBridgeOptions);
     scheduler = createScheduler({
       store,
       clock,
       rng: options.rng,
+      onProactiveSent: (payload) => eventHooks?.onProactiveSent?.(payload),
       dispatcher: options.dispatcher || (
         dependencies?.pluginManager
           ? createVcpAgentDispatcher(dependencies, {
               projectRoot,
               toolCallRecordStore: options.toolCallRecordStore || null,
+              proactiveDeliverer,
+              consumeManagedShareReceipt,
               clock
             })
           : null
       ),
       config: {
         enabled: runtimeConfig.proactiveEnabled,
-        quietStart: cfg.AGENTSOUL_QUIET_START || '23:00',
-        quietEnd: cfg.AGENTSOUL_QUIET_END || '08:30',
-        maxDailyGlobal: toNum(cfg.AGENTSOUL_DAILY_GLOBAL_LIMIT, 3),
-        maxPerTick: Math.max(1, Math.round(toNum(cfg.AGENTSOUL_PROACTIVE_MAX_PER_TICK, 1))),
-        agentCooldownHours: toNum(cfg.AGENTSOUL_AGENT_COOLDOWN_HOURS, 6),
-        sparkProbability: toNum(cfg.AGENTSOUL_SPARK_PROBABILITY, 0.25),
-        tickIntervalMs: toNum(cfg.AGENTSOUL_TICK_MINUTES, 30) * 60000,
+        quietStart: pickCfg(cfg, 'QUIET_START') || '23:00',
+        quietEnd: pickCfg(cfg, 'QUIET_END') || '08:30',
+        maxDailyGlobal: Math.round(finiteNum(pickCfg(cfg, 'DAILY_GLOBAL_LIMIT'), 3, { min: 0, max: 50 })),
+        maxPerTick: Math.round(finiteNum(pickCfg(cfg, 'PROACTIVE_MAX_PER_TICK'), 1, { min: 1, max: 20 })),
+        agentCooldownHours: finiteNum(pickCfg(cfg, 'AGENT_COOLDOWN_HOURS'), 6, { min: 0, max: 168 }),
+        busyChatMinutes: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
+        sparkProbability: finiteNum(pickCfg(cfg, 'SPARK_PROBABILITY'), 0.25, { min: 0, max: 1 }),
+        tickIntervalMs: Math.round(finiteNum(pickCfg(cfg, 'TICK_MINUTES'), 30, { min: 1 })) * 60000,
         targetAgents: enabledAgents
       }
     });
@@ -195,9 +396,9 @@ function createAgentSoulPlugin(options = {}) {
     const defaultDailyNoteRoot = fs.existsSync(path.join(projectRoot, 'dailynote'))
       ? path.join(projectRoot, 'dailynote')
       : path.join(projectRoot, 'DailyNote');
-    const worksRoot = options.worksDir || (dbPath !== ':memory:' ? path.join(path.dirname(dbPath), 'works') : null);
     reflector = createReflector({
       store,
+      memoryBridge,
       clock,
       projectRoot,
       oneRingDir: options.oneRingDir || null,
@@ -207,12 +408,13 @@ function createAgentSoulPlugin(options = {}) {
       isExternalBusy: (agentId) => Boolean(leisure?.getStatus?.(null)?.runningAgents?.includes(agentId)),
       config: {
         enabled: runtimeConfig.reflectEnabled,
-        model: cfg.AGENTSOUL_REFLECT_MODEL || '',
-        apiUrl: cfg.AGENTSOUL_REFLECT_API_URL || '',
-        apiKey: cfg.AGENTSOUL_REFLECT_API_KEY || '',
-        idleMinutes: toNum(cfg.AGENTSOUL_REFLECT_IDLE_MINUTES, 15),
-        cooldownMinutes: toNum(cfg.AGENTSOUL_REFLECT_COOLDOWN_MINUTES, 30),
-        checkMinutes: toNum(cfg.AGENTSOUL_REFLECT_CHECK_MINUTES, 5),
+        model: pickCfg(cfg, 'REFLECT_MODEL') || '',
+        apiUrl: pickCfg(cfg, 'REFLECT_API_URL') || '',
+        apiKey: pickCfg(cfg, 'REFLECT_API_KEY') || '',
+        idleMinutes: toNum(pickCfg(cfg, 'REFLECT_IDLE_MINUTES'), 15),
+        cooldownMinutes: toNum(pickCfg(cfg, 'REFLECT_COOLDOWN_MINUTES'), 30),
+        checkMinutes: toNum(pickCfg(cfg, 'REFLECT_CHECK_MINUTES'), 5),
+        timeoutMs: toNum(pickCfg(cfg, 'REFLECT_TIMEOUT_MS'), 120000),
         targetAgents: enabledAgents
       }
     });
@@ -225,23 +427,34 @@ function createAgentSoulPlugin(options = {}) {
       dailyNoteRoot: options.dailyNoteRoot || defaultDailyNoteRoot,
       availableToolsOverride: options.availableToolsOverride || null,
       isExternalBusy: (agentId) => Boolean(reflector?.getStatus?.(agentId)?.running),
+      consumeManagedShareReceipt,
       clock,
       rng: options.rng,
       config: {
         enabled: runtimeConfig.leisureEnabled,
-        floorEnabled: toBool(cfg.AGENTSOUL_LEISURE_FLOOR_ENABLED, true),
-        floorHours: toNum(cfg.AGENTSOUL_LEISURE_FLOOR_HOURS, 48),
-        wakeCooldownHours: toNum(cfg.AGENTSOUL_LEISURE_COOLDOWN_HOURS, 24),
-        maxDailyGlobal: toNum(cfg.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT, 2),
-        busyChatMinutes: toNum(cfg.AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES, 15),
-        quietStart: cfg.AGENTSOUL_QUIET_START || '23:00',
-        quietEnd: cfg.AGENTSOUL_QUIET_END || '08:30',
-        tickMinutes: toNum(cfg.AGENTSOUL_LEISURE_TICK_MINUTES, 30),
-        shareEnabled: toBool(cfg.AGENTSOUL_LEISURE_SHARE_ENABLED, false),
+        floorEnabled: toBool(pickCfg(cfg, 'LEISURE_FLOOR_ENABLED'), true),
+        floorHours: finiteNum(pickCfg(cfg, 'LEISURE_FLOOR_HOURS'), 48, { min: 6, max: 336 }),
+        wakeCooldownHours: finiteNum(pickCfg(cfg, 'LEISURE_COOLDOWN_HOURS'), 24, { min: 1, max: 168 }),
+        maxDailyGlobal: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_DAILY_GLOBAL_LIMIT'), 2, { min: 0, max: 20 })),
+        busyChatMinutes: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 })),
+        quietStart: pickCfg(cfg, 'QUIET_START') || '23:00',
+        quietEnd: pickCfg(cfg, 'QUIET_END') || '08:30',
+        tickMinutes: Math.round(finiteNum(pickCfg(cfg, 'LEISURE_TICK_MINUTES'), 30, { min: 1, max: 240 })),
+        shareEnabled: toBool(pickCfg(cfg, 'LEISURE_SHARE_ENABLED'), false),
         targetAgents: enabledAgents
       }
     });
-    toolHandler = createSoulToolHandler({ store, scheduler, eventHooks, reflector, leisure, worksRoot, clock });
+    toolHandler = createSoulToolHandler({
+      store,
+      scheduler,
+      eventHooks,
+      reflector,
+      leisure,
+      proactiveDeliverer,
+      onManagedShareReceipt: recordManagedShareReceipt,
+      worksRoot,
+      clock
+    });
 
     if (runtimeConfig.proactiveEnabled) {
       scheduler.start();
@@ -253,9 +466,9 @@ function createAgentSoulPlugin(options = {}) {
 
     initialized = true;
     console.log(
-      `[AgentSoulV8] Initialized. db=${dbPath}, agents=${enabledAgents.length ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
+      `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledAgents.length ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
     );
-    return { status: 'initialized', version: '8.0.0' };
+    return { status: 'initialized', version: '1.0.0' };
   }
 
   async function processMessages(messages, requestConfig = {}) {
@@ -265,26 +478,41 @@ function createAgentSoulPlugin(options = {}) {
       if (!identity.agentName) {
         if (findSlots(messages).length > 0) {
           recordSkip({ agentId: null, reason: 'identity_missing', scene: null, detail: 'slot_present' });
-          console.warn('[AgentSoulV8] skipped: identity_missing (AgentSoul slot present in system prompt)');
+          console.warn('[TimeGrain] skipped: identity_missing (TimeGrain/AgentSoul slot present in system prompt)');
         }
         return messages;
       }
       if (runtimeConfig.enabledAgents.length > 0 && !runtimeConfig.enabledAgents.includes(identity.agentName)) {
         if (findSlots(messages).length > 0) {
           recordSkip({ agentId: identity.agentName, reason: 'agent_not_enabled', scene: null, detail: identity.identitySource });
-          console.warn(`[AgentSoulV8] skipped: agent_not_enabled (${identity.agentName}, source=${identity.identitySource})`);
+          console.warn(`[TimeGrain] skipped: agent_not_enabled (${identity.agentName}, source=${identity.identitySource})`);
         } else if (runtimeConfig.debug) {
-          console.log(`[AgentSoulV8] skipped: agent_not_enabled (${identity.agentName})`);
+          console.log(`[TimeGrain] skipped: agent_not_enabled (${identity.agentName})`);
         }
         return messages;
       }
 
       const now = clock();
       const agentId = identity.agentName;
-      const meta = store.ensureMeta(agentId, now);
+      // Read-only meta lookup first so non-user / background turns never create ghost agent_meta rows (ADV-P17-08).
+      const existingMeta = store.getMeta(agentId);
+      const meta = existingMeta || {
+        paused: 0,
+        turn_count: 0,
+        last_drift_check_turn: 0,
+        last_soul_write_turn: 0,
+        last_nudge_turn: 0
+      };
       const effectiveUserText = identity.unwrappedUserText || identity.lastUserText;
-      const scene = detectScene(effectiveUserText);
+      const queryCleanup = identity.queryCleanup || inspectQueryCleanup(effectiveUserText);
+      const searchQuery = queryCleanup.strippedWrappers?.length > 0 && queryCleanup.searchQuery === ''
+        ? ''
+        : (identity.searchQuery ?? queryCleanup.searchQuery ?? buildCleanSearchQuery(effectiveUserText));
+      const scene = detectScene(searchQuery || (queryCleanup.strippedWrappers?.length > 0 ? '' : effectiveUserText));
       const paused = meta.paused === 1;
+      const requestId = `req_${now}_${++reqSeq}`;
+      const diagCollector = { stages: Object.create(null) };
+      const ragContext = paused ? null : extractRecalledDiaryContext(identity.systemText);
 
       const pills = identity.isRealUserDirect && !paused
         ? store.listPendingPills(agentId).filter((p) => !inFlightPills.has(p.id))
@@ -308,13 +536,42 @@ function createAgentSoulPlugin(options = {}) {
           statuses: ['resolved', 'no_follow_up'],
           now
         });
+        const experiences = paused ? [] : store.listExperiences(agentId, { statuses: ['active', 'trial'] });
+        const interests = paused ? [] : store.listInterests(agentId, { statuses: ['active'] });
+        const pausedInterests = paused ? [] : store.listInterests(agentId, { statuses: ['paused'] });
+        const pendingContinuations = paused ? [] : store.listPendingContinuations(agentId);
+
+        let vectorPrep = {
+          mode: paused || !searchQuery ? 'skipped' : 'no_bridge',
+          elapsedMs: 0,
+          queryVectorReady: false,
+          queryVectorSource: 'none',
+          totalCandidates: 0,
+          cachedBefore: 0,
+          readyAfter: 0,
+          warmedCount: 0,
+          batchesIssued: 0
+        };
+        if (!paused && searchQuery && memoryBridge?.hasSemanticBridge && typeof memoryBridge.prepareTurnVectors === 'function') {
+          const factViewTexts = facts.map((f) => buildFactRetrievalView(f).searchText);
+          const candidateTexts = [
+            ...factViewTexts,
+            ...threads.map((t) => `${t.title || ''} ${t.summary || ''}`),
+            ...experiences.map((e) => `${e.trigger_cue || ''} ${e.behavior_guidance || ''}`),
+            ...interests.map((i) => `${i.topic || ''} ${i.progress_note || ''} ${i.next_step || ''}`),
+            ...pausedInterests.map((i) => `${i.topic || ''} ${i.question || ''} ${i.progress_note || ''}`)
+          ];
+          vectorPrep = await memoryBridge.prepareTurnVectors(searchQuery, candidateTexts, {
+            timeoutMs: 250,
+            priorityTexts: factViewTexts
+          });
+        }
+
         const staleConflicts = paused
           ? []
           : memoryBridge.hasSemanticBridge
-            ? await memoryBridge.detectSemanticDiaryConflicts(identity.systemText, inactiveFacts, closedThreads)
+            ? await memoryBridge.detectSemanticDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { queryText: searchQuery })
             : memoryBridge.detectStaleDiaryConflicts(identity.systemText, inactiveFacts, closedThreads);
-        const experiences = paused ? [] : store.listExperiences(agentId, { statuses: ['active', 'trial'] });
-        const interests = paused ? [] : store.listInterests(agentId, { statuses: ['active'] });
 
         const needDriftCheck =
           identity.isRealUserDirect &&
@@ -340,41 +597,110 @@ function createAgentSoulPlugin(options = {}) {
           staleConflicts,
           experiences,
           interests,
+          pausedInterests,
+          pendingContinuations,
           needDriftCheck,
           needReflectNudge,
           paused,
           now,
           budget: runtimeConfig.budget,
-          queryText: effectiveUserText,
-          scoreItems: memoryBridge ? memoryBridge.scoreItemsForTurn : null
+          queryText: searchQuery,
+          scoreItems: memoryBridge ? memoryBridge.scoreItemsForTurn : null,
+          scoreItemsDetailed: memoryBridge ? memoryBridge.scoreItemsDetailedForTurn : null,
+          ragContext,
+          diagnosticsCollector: diagCollector,
+          isSingletonPreferenceKey
         });
 
         const injected = injectContext(messages, rendered.text, requestConfig?.signal, { targetAgentName: agentId });
         if (!injected.injected) {
           if (injected.reason === 'invalid_context') {
             recordSkip({ agentId, reason: 'invalid_context', scene, detail: identity.identitySource });
-            console.warn(`[AgentSoulV8] skipped: invalid_context (${agentId}, scene=${scene})`);
+            console.warn(`[TimeGrain] skipped: invalid_context (${agentId}, scene=${scene})`);
           } else if (runtimeConfig.debug) {
-            console.log(`[AgentSoulV8] skipped: ${injected.reason} (${agentId})`);
+            console.log(`[TimeGrain] skipped: ${injected.reason} (${agentId})`);
           }
           return messages;
         }
 
-        store.logInjection({
-          agentId,
+        const factDiag = rendered.factDiagnostics || {
+          renderedFactCount: rendered.renderedFactCount || 0,
+          coveredFactCount: rendered.coveredFactCount || 0,
+          coveredFactIds: rendered.coveredFactIds || [],
+          candidateCount: facts.length,
+          groupedCount: 0,
+          trace: []
+        };
+        const includePrivateText = Boolean(runtimeConfig.detailedRecallDiagnostics);
+        recordRecallDiagnostic(agentId, {
+          requestId,
+          timestamp: now,
           conversationId: identity.conversationId,
+          conversationIdSource: identity.conversationIdSource || 'unknown',
+          isGenuineUserTurn: Boolean(identity.isRealUserDirect),
           scene,
-          charCount: Array.from(rendered.text).length,
-          affectCount: rendered.affectCount,
-          threadCount: rendered.mentionedThreadIds.length,
-          factCount: rendered.renderedFactCount,
-          pillCount: rendered.consumedPillIds.length,
+          paused,
+          rawQueryLength: queryCleanup.rawLength,
+          cleanQueryLength: queryCleanup.cleanLength,
+          strippedWrappers: queryCleanup.strippedWrappers,
+          ...(includePrivateText ? { queryPreview: searchQuery.slice(0, 200) } : {}),
+          vectorPrep,
+          ragCollaboration: ragContext ? {
+            hasExplicitRagBlocks: ragContext.hasExplicitRagBlocks,
+            ragBlockCount: ragContext.ragBlockCount,
+            ragTopicGroups: Array.from(ragContext.ragTopicGroups || [])
+          } : { hasExplicitRagBlocks: false, ragBlockCount: 0, ragTopicGroups: [] },
+          stages: diagCollector.stages,
+          candidateCount: factDiag.candidateCount,
+          renderedFactCount: factDiag.renderedFactCount,
+          coveredFactCount: factDiag.coveredFactCount,
+          groupedCount: factDiag.groupedCount,
           conflictCount: staleConflicts.length,
-          previewText: rendered.text,
-          now
+          usedChars: rendered.usedChars,
+          budget: runtimeConfig.budget,
+          includedKeys: rendered.includedKeys,
+          trace: factDiag.trace.map((item) => ({
+            id: item.id,
+            key: includePrivateText ? item.key : undefined,
+            category: item.category,
+            scope: item.scope,
+            topicGroup: item.topicGroup,
+            isTemp: item.isTemp,
+            isOperationalLog: item.isOperationalLog,
+            lex: item.lex,
+            sem: item.sem,
+            fused: item.fused,
+            channel: item.channel,
+            ragTopicCueHit: item.ragTopicCueHit,
+            associationSource: item.associationSource,
+            rank: item.rank,
+            selected: item.selected,
+            absorbedInto: item.absorbedInto,
+            dropReason: item.dropReason
+          }))
         });
 
+        const injSig = `${identity.conversationId}|${scene}|${rendered.consumedPillIds.join(',')}|${rendered.text}`;
+        const prevInj = lastLoggedInjectionByAgent.get(agentId);
+        if ((existingMeta || identity.isRealUserDirect) && (!prevInj || prevInj.sig !== injSig || (now - prevInj.at) >= 60000)) {
+          store.logInjection({
+            agentId,
+            conversationId: identity.conversationId,
+            scene,
+            charCount: Array.from(rendered.text).length,
+            affectCount: rendered.affectCount,
+            threadCount: rendered.mentionedThreadIds.length,
+            factCount: rendered.renderedFactCount,
+            pillCount: rendered.consumedPillIds.length,
+            conflictCount: staleConflicts.length,
+            previewText: rendered.text,
+            now
+          });
+          lastLoggedInjectionByAgent.set(agentId, { sig: injSig, at: now });
+        }
+
         if (identity.isRealUserDirect) {
+          store.ensureMeta(agentId, now);
           reflector?.notifyActivity?.(agentId);
           store.recordUserTurn(agentId, now, rendered.driftShown ? runtimeConfig.driftInterval : 0);
           if (rendered.nudgeShown) {
@@ -389,7 +715,7 @@ function createAgentSoulPlugin(options = {}) {
         }
 
         if (runtimeConfig.debug) {
-          console.log(`[AgentSoulV8] Injected ${agentId} (${scene}, source=${identity.identitySource}, ${rendered.usedChars} chars, pills=${rendered.consumedPillIds.length})`);
+          console.log(`[TimeGrain] Injected ${agentId} (${scene}, source=${identity.identitySource}, ${rendered.usedChars} chars, pills=${rendered.consumedPillIds.length})`);
         }
         return injected.messages;
       } finally {
@@ -398,19 +724,19 @@ function createAgentSoulPlugin(options = {}) {
     } catch (err) {
       if (err?.name === 'AbortError' || requestConfig?.signal?.aborted) throw err;
       recordSkip({ agentId: null, reason: 'error', scene: null, detail: String(err?.message || err).slice(0, 120) });
-      console.warn('[AgentSoulV8] processMessages skipped on error:', err.message);
+      console.warn('[TimeGrain] processMessages skipped on error:', err.message);
       return messages;
     }
   }
 
   async function processToolCall(args = {}, directContext = {}) {
     if (!initialized || !toolHandler) {
-      return { status: 'error', error: 'AgentSoulV8 尚未初始化' };
+      return { status: 'error', error: 'TimeGrain 尚未初始化' };
     }
     const callerAgent = cleanName(directContext?.agentName) || cleanName(directContext?.maid) || cleanName(args?.agentName) || cleanName(args?.maid);
     if (runtimeConfig.enabledAgents.length > 0 && callerAgent && !runtimeConfig.enabledAgents.includes(callerAgent)) {
       recordSkip({ agentId: callerAgent, reason: 'tool_agent_not_enabled', scene: null, detail: String(args?.command || 'inspect') });
-      return { status: 'error', error: `成员「${callerAgent}」尚未启用 AgentSoul` };
+      return { status: 'error', error: `成员「${callerAgent}」尚未启用 TimeGrain` };
     }
     reflector?.notifyActivity?.(callerAgent || null);
     return toolHandler.processToolCall(args, directContext);
@@ -438,7 +764,115 @@ function createAgentSoulPlugin(options = {}) {
     eventHooks = null;
     hostDependencies = {};
     recentSkips.length = 0;
+    recentRecallDiagnostics.clear();
+    lastLoggedInjectionByAgent.clear();
     initialized = false;
+  }
+
+  function getRecallDiagnostics(agentId, { limit = 10 } = {}) {
+    if (!agentId) return [];
+    const list = recentRecallDiagnostics.get(agentId) || [];
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 10)));
+    return list.slice(-safeLimit).reverse();
+  }
+
+  async function diagnoseRecall(agentId, { queryText = '', scene = '', systemText = '', allowSemanticSystemConflict = true } = {}) {
+    if (!store) return { status: 'error', error: 'TimeGrain 尚未初始化' };
+    const now = clock();
+    const meta = store.getMeta(agentId);
+    const paused = meta?.paused === 1;
+    const cleanup = inspectQueryCleanup(String(queryText || ''));
+    const cleanQuery = cleanup.searchQuery;
+    const resolvedScene = scene === 'technical' || scene === 'casual'
+      ? scene
+      : detectScene(cleanQuery || queryText);
+
+    const facts = paused ? [] : store.getActiveFactsForScene(agentId, resolvedScene, now);
+    const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId);
+    const closedThreads = paused ? [] : store.listThreads(agentId, { statuses: ['resolved', 'no_follow_up'], now });
+    const experiences = paused ? [] : store.listExperiences(agentId, { statuses: ['active', 'trial'] });
+    const interests = paused ? [] : store.listInterests(agentId, { statuses: ['active'] });
+    const pausedInterests = paused ? [] : store.listInterests(agentId, { statuses: ['paused'] });
+    const threads = paused ? [] : store.listThreads(agentId, { statuses: ['open'], now });
+    const ragContext = paused ? null : extractRecalledDiaryContext(systemText);
+    const diagCollector = { stages: Object.create(null) };
+
+    let vectorPrep = {
+      mode: paused || !cleanQuery ? 'skipped' : 'no_bridge',
+      elapsedMs: 0,
+      queryVectorReady: false,
+      queryVectorSource: 'none',
+      totalCandidates: 0,
+      cachedBefore: 0,
+      readyAfter: 0,
+      warmedCount: 0,
+      batchesIssued: 0
+    };
+    if (!paused && cleanQuery && memoryBridge?.hasSemanticBridge && typeof memoryBridge.prepareTurnVectors === 'function') {
+      const factViewTexts = facts.map((f) => buildFactRetrievalView(f).searchText);
+      vectorPrep = await memoryBridge.prepareTurnVectors(cleanQuery, factViewTexts, {
+        timeoutMs: 250,
+        priorityTexts: factViewTexts
+      });
+    }
+
+    const staleConflicts = paused || !systemText
+      ? []
+      : (allowSemanticSystemConflict && memoryBridge?.hasSemanticBridge)
+        ? await memoryBridge.detectSemanticDiaryConflicts(systemText, inactiveFacts, closedThreads, { queryText: cleanQuery })
+        : (memoryBridge ? memoryBridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads) : []);
+
+    const rendered = renderSoulContext({
+      scene: resolvedScene,
+      pills: paused ? [] : store.listPendingPills(agentId),
+      affects: paused ? [] : store.listAffects(agentId, { includeResolved: true }),
+      threads,
+      milestones: paused ? [] : store.getUpcomingMilestones(agentId, now),
+      familyPulse: paused ? [] : store.listFamilyPulse(agentId, now, 2),
+      facts,
+      staleConflicts,
+      experiences,
+      interests,
+      pausedInterests,
+      paused,
+      now,
+      budget: runtimeConfig.budget || 1100,
+      queryText: cleanQuery,
+      scoreItems: memoryBridge ? memoryBridge.scoreItemsForTurn : null,
+      scoreItemsDetailed: memoryBridge ? memoryBridge.scoreItemsDetailedForTurn : null,
+      ragContext,
+      diagnosticsCollector: diagCollector,
+      isSingletonPreferenceKey
+    });
+
+    return {
+      status: 'success',
+      readOnly: true,
+      scene: rendered.scene,
+      budget: runtimeConfig.budget || 1100,
+      usedChars: rendered.usedChars,
+      charCount: Array.from(rendered.text).length,
+      text: rendered.text,
+      includedKeys: rendered.includedKeys,
+      queryCleanup: {
+        rawLength: cleanup.rawLength,
+        cleanLength: cleanup.cleanLength,
+        strippedWrappers: cleanup.strippedWrappers,
+        searchQuery: cleanQuery
+      },
+      vectorPrep,
+      ragCollaboration: ragContext ? {
+        hasExplicitRagBlocks: ragContext.hasExplicitRagBlocks,
+        ragBlockCount: ragContext.ragBlockCount,
+        ragTopicGroups: Array.from(ragContext.ragTopicGroups || [])
+      } : { hasExplicitRagBlocks: false, ragBlockCount: 0, ragTopicGroups: [] },
+      stages: diagCollector.stages,
+      renderedFactCount: rendered.renderedFactCount,
+      coveredFactCount: rendered.coveredFactCount,
+      coveredFactIds: rendered.coveredFactIds,
+      conflictCount: staleConflicts.length,
+      trace: rendered.factDiagnostics?.trace || []
+    };
   }
 
   function renderPreview(agentId, scene = 'casual') {
@@ -458,76 +892,75 @@ function createAgentSoulPlugin(options = {}) {
       interests: paused ? [] : store.listInterests(agentId, { statuses: ['active'] }),
       paused,
       now,
-      budget: runtimeConfig.budget || 1100
+      budget: runtimeConfig.budget || 1100,
+      isSingletonPreferenceKey
     });
     return {
       text: rendered.text,
       scene: rendered.scene,
       charCount: Array.from(rendered.text).length,
       affectCount: rendered.affectCount,
-      pillCount: rendered.consumedPillIds.length
+      pillCount: rendered.consumedPillIds.length,
+      renderedFactCount: rendered.renderedFactCount,
+      coveredFactCount: rendered.coveredFactCount
     };
   }
 
   function updateRuntimeConfig(patch = {}) {
-    if (patch.AGENTSOUL_ENABLED_AGENTS !== undefined) {
-      const next = parseList(patch.AGENTSOUL_ENABLED_AGENTS);
+    if (hasCfg(patch, 'ENABLED_AGENTS')) {
+      const next = parseList(pickCfg(patch, 'ENABLED_AGENTS'));
       runtimeConfig.enabledAgents = next;
       if (scheduler?.config) scheduler.config.targetAgents = next;
       if (reflector?.config) reflector.config.targetAgents = next;
       if (leisure) leisure.updateConfig({ targetAgents: next });
     }
-    if (patch.AGENTSOUL_CONTEXT_BUDGET !== undefined) {
-      runtimeConfig.budget = Math.max(100, Math.min(4096, Math.round(toNum(patch.AGENTSOUL_CONTEXT_BUDGET, runtimeConfig.budget || 1100))));
+    if (hasCfg(patch, 'CONTEXT_BUDGET')) {
+      runtimeConfig.budget = Math.max(100, Math.min(4096, Math.round(toNum(pickCfg(patch, 'CONTEXT_BUDGET'), runtimeConfig.budget || 1100))));
     }
-    if (patch.AGENTSOUL_DRIFT_CHECK_TURNS !== undefined) {
-      runtimeConfig.driftInterval = Math.max(0, Math.round(toNum(patch.AGENTSOUL_DRIFT_CHECK_TURNS, 20)));
+    if (hasCfg(patch, 'DRIFT_CHECK_TURNS')) {
+      runtimeConfig.driftInterval = Math.max(0, Math.round(toNum(pickCfg(patch, 'DRIFT_CHECK_TURNS'), 20)));
     }
-    if (patch.AGENTSOUL_REFLECT_NUDGE_TURNS !== undefined) {
-      runtimeConfig.reflectNudgeTurns = Math.max(0, Math.round(toNum(patch.AGENTSOUL_REFLECT_NUDGE_TURNS, 8)));
+    if (hasCfg(patch, 'REFLECT_NUDGE_TURNS')) {
+      runtimeConfig.reflectNudgeTurns = Math.max(0, Math.round(toNum(pickCfg(patch, 'REFLECT_NUDGE_TURNS'), 8)));
     }
-    if (patch.AGENTSOUL_MENTION_COOLDOWN_HOURS !== undefined) {
-      runtimeConfig.mentionCooldownHours = Math.max(0, toNum(patch.AGENTSOUL_MENTION_COOLDOWN_HOURS, 4));
+    if (hasCfg(patch, 'MENTION_COOLDOWN_HOURS')) {
+      runtimeConfig.mentionCooldownHours = Math.max(0, toNum(pickCfg(patch, 'MENTION_COOLDOWN_HOURS'), 4));
     }
-    if (patch.AGENTSOUL_PROACTIVE_ENABLED !== undefined) {
-      runtimeConfig.proactiveEnabled = toBool(patch.AGENTSOUL_PROACTIVE_ENABLED, false);
-      if (scheduler?.config) {
-        scheduler.config.enabled = runtimeConfig.proactiveEnabled;
-        if (runtimeConfig.proactiveEnabled) scheduler.start();
-        else scheduler.stop();
-      }
+    if (hasCfg(patch, 'PROACTIVE_ENABLED')) {
+      runtimeConfig.proactiveEnabled = toBool(pickCfg(patch, 'PROACTIVE_ENABLED'), false);
     }
-    if (patch.AGENTSOUL_QUIET_START !== undefined && scheduler?.config) {
-      scheduler.config.quietStart = String(patch.AGENTSOUL_QUIET_START);
+    if (scheduler) {
+      const schedPatch = {};
+      if (hasCfg(patch, 'PROACTIVE_ENABLED')) schedPatch.enabled = runtimeConfig.proactiveEnabled;
+      if (hasCfg(patch, 'QUIET_START')) schedPatch.quietStart = String(pickCfg(patch, 'QUIET_START'));
+      if (hasCfg(patch, 'QUIET_END')) schedPatch.quietEnd = String(pickCfg(patch, 'QUIET_END'));
+      if (hasCfg(patch, 'DAILY_GLOBAL_LIMIT')) schedPatch.maxDailyGlobal = Math.round(finiteNum(pickCfg(patch, 'DAILY_GLOBAL_LIMIT'), 3, { min: 0, max: 50 }));
+      if (hasCfg(patch, 'AGENT_COOLDOWN_HOURS')) schedPatch.agentCooldownHours = finiteNum(pickCfg(patch, 'AGENT_COOLDOWN_HOURS'), 6, { min: 0, max: 168 });
+      if (hasCfg(patch, 'LEISURE_BUSY_CHAT_MINUTES')) schedPatch.busyChatMinutes = Math.round(finiteNum(pickCfg(patch, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 }));
+      if (Object.keys(schedPatch).length > 0) scheduler.updateConfig(schedPatch);
     }
-    if (patch.AGENTSOUL_QUIET_END !== undefined && scheduler?.config) {
-      scheduler.config.quietEnd = String(patch.AGENTSOUL_QUIET_END);
-    }
-    if (patch.AGENTSOUL_DAILY_GLOBAL_LIMIT !== undefined && scheduler?.config) {
-      scheduler.config.maxDailyGlobal = Math.max(0, toNum(patch.AGENTSOUL_DAILY_GLOBAL_LIMIT, 3));
-    }
-    if (patch.AGENTSOUL_LEISURE_ENABLED !== undefined) {
-      runtimeConfig.leisureEnabled = toBool(patch.AGENTSOUL_LEISURE_ENABLED, false);
+    if (hasCfg(patch, 'LEISURE_ENABLED')) {
+      runtimeConfig.leisureEnabled = toBool(pickCfg(patch, 'LEISURE_ENABLED'), false);
     }
     if (leisure) {
       const leisurePatch = {};
-      if (patch.AGENTSOUL_LEISURE_ENABLED !== undefined) leisurePatch.enabled = runtimeConfig.leisureEnabled;
-      if (patch.AGENTSOUL_LEISURE_FLOOR_ENABLED !== undefined) leisurePatch.floorEnabled = toBool(patch.AGENTSOUL_LEISURE_FLOOR_ENABLED, true);
-      if (patch.AGENTSOUL_LEISURE_FLOOR_HOURS !== undefined) leisurePatch.floorHours = toNum(patch.AGENTSOUL_LEISURE_FLOOR_HOURS, 48);
-      if (patch.AGENTSOUL_LEISURE_COOLDOWN_HOURS !== undefined) leisurePatch.wakeCooldownHours = toNum(patch.AGENTSOUL_LEISURE_COOLDOWN_HOURS, 24);
-      if (patch.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT !== undefined) leisurePatch.maxDailyGlobal = toNum(patch.AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT, 2);
-      if (patch.AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES !== undefined) leisurePatch.busyChatMinutes = toNum(patch.AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES, 15);
-      if (patch.AGENTSOUL_LEISURE_TICK_MINUTES !== undefined) leisurePatch.tickMinutes = toNum(patch.AGENTSOUL_LEISURE_TICK_MINUTES, 30);
-      if (patch.AGENTSOUL_LEISURE_SHARE_ENABLED !== undefined) leisurePatch.shareEnabled = toBool(patch.AGENTSOUL_LEISURE_SHARE_ENABLED, false);
-      if (patch.AGENTSOUL_QUIET_START !== undefined) leisurePatch.quietStart = String(patch.AGENTSOUL_QUIET_START);
-      if (patch.AGENTSOUL_QUIET_END !== undefined) leisurePatch.quietEnd = String(patch.AGENTSOUL_QUIET_END);
+      if (hasCfg(patch, 'LEISURE_ENABLED')) leisurePatch.enabled = runtimeConfig.leisureEnabled;
+      if (hasCfg(patch, 'LEISURE_FLOOR_ENABLED')) leisurePatch.floorEnabled = toBool(pickCfg(patch, 'LEISURE_FLOOR_ENABLED'), true);
+      if (hasCfg(patch, 'LEISURE_FLOOR_HOURS')) leisurePatch.floorHours = finiteNum(pickCfg(patch, 'LEISURE_FLOOR_HOURS'), 48, { min: 6, max: 336 });
+      if (hasCfg(patch, 'LEISURE_COOLDOWN_HOURS')) leisurePatch.wakeCooldownHours = finiteNum(pickCfg(patch, 'LEISURE_COOLDOWN_HOURS'), 24, { min: 1, max: 168 });
+      if (hasCfg(patch, 'LEISURE_DAILY_GLOBAL_LIMIT')) leisurePatch.maxDailyGlobal = Math.round(finiteNum(pickCfg(patch, 'LEISURE_DAILY_GLOBAL_LIMIT'), 2, { min: 0, max: 20 }));
+      if (hasCfg(patch, 'LEISURE_BUSY_CHAT_MINUTES')) leisurePatch.busyChatMinutes = Math.round(finiteNum(pickCfg(patch, 'LEISURE_BUSY_CHAT_MINUTES'), 15, { min: 0, max: 240 }));
+      if (hasCfg(patch, 'LEISURE_TICK_MINUTES')) leisurePatch.tickMinutes = Math.round(finiteNum(pickCfg(patch, 'LEISURE_TICK_MINUTES'), 30, { min: 1, max: 240 }));
+      if (hasCfg(patch, 'LEISURE_SHARE_ENABLED')) leisurePatch.shareEnabled = toBool(pickCfg(patch, 'LEISURE_SHARE_ENABLED'), false);
+      if (hasCfg(patch, 'QUIET_START')) leisurePatch.quietStart = String(pickCfg(patch, 'QUIET_START'));
+      if (hasCfg(patch, 'QUIET_END')) leisurePatch.quietEnd = String(pickCfg(patch, 'QUIET_END'));
       if (Object.keys(leisurePatch).length > 0) leisure.updateConfig(leisurePatch);
     }
-    if (patch.AGENTSOUL_REFLECT_MODEL !== undefined && reflector?.config) {
-      reflector.config.model = String(patch.AGENTSOUL_REFLECT_MODEL || '').trim();
+    if (hasCfg(patch, 'REFLECT_MODEL') && reflector?.config) {
+      reflector.config.model = String(pickCfg(patch, 'REFLECT_MODEL') || '').trim();
     }
-    if (patch.AGENTSOUL_REFLECT_ENABLED !== undefined) {
-      runtimeConfig.reflectEnabled = toBool(patch.AGENTSOUL_REFLECT_ENABLED, false);
+    if (hasCfg(patch, 'REFLECT_ENABLED')) {
+      runtimeConfig.reflectEnabled = toBool(pickCfg(patch, 'REFLECT_ENABLED'), false);
       if (reflector?.config) {
         reflector.config.enabled = runtimeConfig.reflectEnabled;
         if (runtimeConfig.reflectEnabled) reflector.start();
@@ -540,7 +973,7 @@ function createAgentSoulPlugin(options = {}) {
   function inspect() {
     return {
       initialized,
-      version: '8.0.0',
+      version: '1.0.0',
       hasContextBridge: Boolean(memoryBridge?.hasContextBridge),
       hasSemanticBridge: Boolean(memoryBridge?.hasSemanticBridge),
       config: { ...runtimeConfig },
@@ -555,7 +988,7 @@ function createAgentSoulPlugin(options = {}) {
     const now = clock();
     const names = Array.isArray(runtimeConfig.enabledAgents) && runtimeConfig.enabledAgents.length > 0
       ? runtimeConfig.enabledAgents
-      : store.listAgents();
+      : store.listAgents().map((a) => a.agent_id);
 
     const agents = names.map((name) => {
       const meta = store.getMeta(name) || {
@@ -646,7 +1079,7 @@ function createAgentSoulPlugin(options = {}) {
 
     return {
       status: 'success',
-      version: '8.0.0',
+      version: '1.0.0',
       timestamp: new Date(now).toISOString(),
       agents,
       focus
@@ -658,12 +1091,12 @@ function createAgentSoulPlugin(options = {}) {
     // to decide whether to inject the authenticated adminApiRouter.
     void pluginConfig;
     if (app && typeof app.get === 'function') {
-      app.get('/v1/agentsoul/status', (req, res) => {
+      const statusHandler = (req, res) => {
         if (!verifyBearerApiKey(req, options.apiKey)) {
           return res.status(401).json({ status: 'error', error: 'Unauthorized' });
         }
         if (!initialized || !store) {
-          return res.status(503).json({ status: 'error', error: 'AgentSoul not initialized' });
+          return res.status(503).json({ status: 'error', error: 'TimeGrain not initialized' });
         }
         try {
           const agentParam = typeof req.query?.agent === 'string' ? req.query.agent.trim() : '';
@@ -671,16 +1104,18 @@ function createAgentSoulPlugin(options = {}) {
         } catch (err) {
           return res.status(500).json({ status: 'error', error: err.message || 'Status query failed' });
         }
-      });
+      };
+      app.get('/v1/timegrain/status', statusHandler);
+      app.get('/v1/agentsoul/status', statusHandler);
     }
-    if (adminApiRouter && typeof adminApiRouter.use === 'function' && !adminApiRouter.__agentSoulV8Mounted) {
-      Object.defineProperty(adminApiRouter, '__agentSoulV8Mounted', {
+    if (adminApiRouter && typeof adminApiRouter.use === 'function' && !adminApiRouter.__timeGrainMounted) {
+      Object.defineProperty(adminApiRouter, '__timeGrainMounted', {
         value: true,
         enumerable: false,
         configurable: true
       });
       const resolvedProjectRoot = projectBasePath || options.projectRoot || path.resolve(__dirname, '..', '..');
-      adminApiRouter.use('/', createAgentSoulV8Router({
+      adminApiRouter.use('/', createTimeGrainRouter({
         projectRoot: resolvedProjectRoot,
         pluginRoot: __dirname,
         dbPath: runtimeConfig.dbPath || options.dbPath,
@@ -702,6 +1137,8 @@ function createAgentSoulPlugin(options = {}) {
     shutdown,
     inspect,
     renderPreview,
+    getRecallDiagnostics,
+    diagnoseRecall,
     updateRuntimeConfig,
     buildClientStatusPayload,
     registerRoutes,
@@ -719,9 +1156,10 @@ function createAgentSoulPlugin(options = {}) {
   return pluginApi;
 }
 
-const defaultInstance = createAgentSoulPlugin();
+const defaultInstance = createTimeGrainPlugin();
 
 module.exports = {
   ...defaultInstance,
-  createAgentSoulPlugin
+  createTimeGrainPlugin,
+  createAgentSoulPlugin: createTimeGrainPlugin
 };

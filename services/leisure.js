@@ -3,7 +3,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { HOUR_MS, projectAffects } = require('../core/affect');
-const { isInQuietHours } = require('./scheduler');
+const { isInQuietHours, finiteNum } = require('./scheduler');
+const {
+  loadHostToolCallRecordStore,
+  queryHostToolCallRecords,
+  verifyCreateTopicRecord
+} = require('./proactive-delivery');
+const { isSafeAgentName } = require('../store/work-drawer');
 
 const SAFE_OFFICIAL_VABILITIES = Object.freeze([
   '文坊权限',
@@ -62,14 +68,22 @@ function extractResultText(res) {
 }
 
 function getLatestDiaryMtime(dailyNoteRoot, agentId) {
-  if (!dailyNoteRoot || !agentId) return 0;
+  if (!dailyNoteRoot || !isSafeAgentName(agentId)) return 0;
   try {
     const dir = path.join(dailyNoteRoot, agentId);
     if (!fs.existsSync(dir)) return 0;
-    let maxMtime = 0;
+    const dated = [];
+    const undated = [];
     for (const dirent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!dirent.isFile() || !dirent.name.toLowerCase().endsWith('.txt')) continue;
-      const st = fs.statSync(path.join(dir, dirent.name));
+      if (/^\d{4}-\d{2}-\d{2}/.test(dirent.name)) dated.push(dirent.name);
+      else undated.push(dirent.name);
+    }
+    dated.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+    const candidates = [...dated.slice(0, 16), ...undated.slice(-16)];
+    let maxMtime = 0;
+    for (const name of candidates) {
+      const st = fs.statSync(path.join(dir, name));
       if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
     }
     return maxMtime;
@@ -116,50 +130,11 @@ function discoverAvailableTools(pluginManager = null, explicitList = null) {
 }
 
 function loadToolCallRecordStore(projectRoot) {
-  if (!projectRoot) return null;
-  try {
-    const modPath = path.join(projectRoot, 'modules', 'toolCallRecordStore');
-    const mod = require(modPath);
-    if (mod && typeof mod.getStatus === 'function' && mod.getStatus().enabled === true) {
-      return mod;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return loadHostToolCallRecordStore(projectRoot);
 }
 
 function queryRecentToolCalls(recordStore, { agentId, sinceMs, untilMs }) {
-  if (!recordStore || typeof recordStore.query !== 'function') {
-    return { available: false, records: [], tools: [] };
-  }
-  try {
-    const raw = recordStore.query({
-      maid: agentId,
-      agentName: agentId,
-      startTime: sinceMs,
-      endTime: untilMs,
-      limit: 50
-    });
-    const list = Array.isArray(raw?.records)
-      ? raw.records
-      : Array.isArray(raw?.items)
-        ? raw.items
-        : Array.isArray(raw)
-          ? raw
-          : [];
-    const matched = list.filter((r) => {
-      const ts = Number(r?.timestamp || r?.createdAt || r?.created_at || 0);
-      if (ts && (ts < sinceMs || ts > untilMs)) return false;
-      const caller = String(r?.maid || r?.agentName || r?.caller || '').trim();
-      if (caller && caller !== agentId) return false;
-      return true;
-    });
-    const tools = Array.from(new Set(matched.map((r) => String(r?.toolName || r?.tool_name || '').trim()).filter(Boolean)));
-    return { available: true, records: matched, tools };
-  } catch {
-    return { available: false, records: [], tools: [] };
-  }
+  return queryHostToolCallRecords(recordStore, { agentId, sinceMs, untilMs });
 }
 
 /**
@@ -179,6 +154,7 @@ function createLeisureEngine({
   dailyNoteRoot = null,
   availableToolsOverride = null,
   isExternalBusy = null,
+  consumeManagedShareReceipt = null,
   clock = Date.now,
   rng = Math.random,
   config = {}
@@ -188,20 +164,55 @@ function createLeisureEngine({
   const cfg = {
     enabled: Boolean(config.enabled),
     floorEnabled: config.floorEnabled !== undefined ? Boolean(config.floorEnabled) : true,
-    floorHours: Math.max(6, Math.min(336, Number(config.floorHours ?? 48))),
-    wakeCooldownHours: Math.max(1, Math.min(168, Number(config.wakeCooldownHours ?? 24))),
-    maxDailyGlobal: Math.max(0, Math.min(20, Number(config.maxDailyGlobal ?? 2))),
-    busyChatMinutes: Math.max(0, Math.min(240, Number(config.busyChatMinutes ?? 15))),
+    floorHours: finiteNum(config.floorHours, 48, { min: 6, max: 336 }),
+    wakeCooldownHours: finiteNum(config.wakeCooldownHours, 24, { min: 1, max: 168 }),
+    maxDailyGlobal: Math.round(finiteNum(config.maxDailyGlobal, 2, { min: 0, max: 20 })),
+    busyChatMinutes: Math.round(finiteNum(config.busyChatMinutes, 15, { min: 0, max: 240 })),
     quietStart: String(config.quietStart || '23:00'),
     quietEnd: String(config.quietEnd || '08:30'),
-    tickMinutes: Math.max(1, Math.min(240, Number(config.tickMinutes ?? 30))),
+    tickMinutes: Math.round(finiteNum(config.tickMinutes, 30, { min: 1, max: 240 })),
     shareEnabled: Boolean(config.shareEnabled),
     targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
   };
 
   let timer = null;
   let soonTimer = null;
+  let lastTickAt = 0;
+  let lastTickStatus = 'never';
+  let lastError = null;
+  let nextPlannedTickAt = 0;
   const inFlight = new Set();
+  const activeContinuationDepthByAgent = new Map();
+  const activeContinuationByAgent = new Map();
+  const errorStateByAgent = new Map();
+
+  function recordDispatchFailure(agentId, nowMs) {
+    const prev = errorStateByAgent.get(agentId) || { count: 0, backoffUntil: 0 };
+    const count = prev.count + 1;
+    const backoffMin = Math.min(60, 5 * Math.pow(3, Math.min(3, count - 1)));
+    errorStateByAgent.set(agentId, { count, backoffUntil: nowMs + backoffMin * 60000 });
+  }
+
+  function getActiveContinuationDepth(agentId) {
+    return activeContinuationDepthByAgent.get(agentId) || 0;
+  }
+
+  function getActiveContinuation(agentId) {
+    return activeContinuationByAgent.get(agentId) || null;
+  }
+
+  function isAgentRunning(agentId) {
+    return inFlight.has(agentId);
+  }
+
+  function checkSharePermission(agentId, now = clock()) {
+    const meta = store.getMeta(agentId) || { paused: 0, leisure_enabled: -1, leisure_share_enabled: -1 };
+    const settings = resolveAgentSettings(meta);
+    if (meta.paused === 1) return { allowed: false, reason: 'paused' };
+    if (!settings.shareEnabled) return { allowed: false, reason: 'leisure_share_disabled' };
+    if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) return { allowed: false, reason: 'quiet_hours' };
+    return { allowed: true, reason: 'ready' };
+  }
 
   function getAvailableTools() {
     return discoverAvailableTools(pluginManager, availableToolsOverride);
@@ -282,6 +293,10 @@ function createLeisureEngine({
       if (cfg.busyChatMinutes > 0 && meta.last_user_at > 0 && now - meta.last_user_at < cfg.busyChatMinutes * 60000) {
         return { ...base, eligible: false, reason: 'busy_chat' };
       }
+      const errState = errorStateByAgent.get(agentId);
+      if (errState && errState.backoffUntil > now) {
+        return { ...base, eligible: false, reason: 'error_backoff' };
+      }
       const usedToday = store.countGlobalLeisureToday(now);
       if (usedToday >= cfg.maxDailyGlobal) {
         return { ...base, eligible: false, reason: 'global_daily_cap' };
@@ -292,7 +307,11 @@ function createLeisureEngine({
         }
         if (lastActivity === 0 && lastWake === 0) {
           if (initBaseline) {
-            store.markLeisureWake(agentId, now);
+            if (typeof store.markLeisureBaseline === 'function') {
+              store.markLeisureBaseline(agentId, now);
+            } else {
+              store.markLeisureWake(agentId, now);
+            }
           }
           return { ...base, eligible: false, reason: 'baseline_initialized' };
         }
@@ -336,6 +355,18 @@ function createLeisureEngine({
 
     if (triggerKind === 'continuation' && continuation) {
       lines.push('', `（你之前给自己留了个念头想接着看看：「${continuation.topic}」${continuation.note ? `——${continuation.note}` : ''}。如果现在兴致淡了，直接放下或歇着就好。）`);
+      const matchedInterest = interests.find((i) => i.topic && (continuation.topic.includes(i.topic) || i.topic.includes(continuation.topic)));
+      if (matchedInterest) {
+        const parts = [];
+        if (matchedInterest.question) parts.push(`原问题：${matchedInterest.question}`);
+        if (matchedInterest.progress_note) parts.push(`上次进度：${matchedInterest.progress_note}`);
+        if (matchedInterest.next_step) parts.push(`下一步：${matchedInterest.next_step}`);
+        if (parts.length > 0) lines.push(`（关联兴趣线索：${parts.join('；')}）`);
+      }
+      const matchedWork = unfinishedWorks.find((w) => w.title && (continuation.topic.includes(w.title) || w.title.includes(continuation.topic)));
+      if (matchedWork) {
+        lines.push(`（关联草稿：[${matchedWork.id}] ${matchedWork.title}${matchedWork.artifact_path ? ` · ${matchedWork.artifact_path}` : ''}）`);
+      }
     }
 
     if (serendipity) {
@@ -396,10 +427,10 @@ function createLeisureEngine({
       '轻轻记住几点就好：',
       '· 只说自己真正查到、读到或做完的内容，区分原创与外部收藏（originKind=original|collection）、构想/草稿/完稿（stage=idea|draft|completed）。',
       '· 不要修改用户文件、工程代码或擅自对外发布；不要把私密记忆跨成员分享。',
-      '· 想存长稿或小网页/SVG 草稿时，可在 AgentSoul 的 interest(action=add_work|update_work) 里带 fileName="文件名.md|.html|.svg|.txt" 与 contentText，会自动免审批存入你的个人作品目录。',
-      '· 若顺手想留个记录或晚点接着看，可按需调用 AgentSoul：leisure(action=record|continue, afterHours=0.5~48) 或 thread(kind=curiosity)；没有就完全不用调。',
+      '· 想存长稿或小网页/SVG 草稿时，可在 TimeGrain 的 interest(action=add_work|update_work) 里带 fileName="文件名.md|.html|.svg|.txt" 与 contentText，会自动免审批存入你的个人作品目录。',
+      '· 若顺手想留个记录或晚点接着看，可按需调用 TimeGrain：leisure(action=record|continue, afterHours=0.5~48) 或 thread(kind=curiosity)；没有就完全不用调。',
       effectiveShareEnabled
-        ? '· 如果真觉得某件事值得分享给主人，可以顺手聊两句；不想打扰就先收着。'
+        ? '· 如果真觉得某件事值得分享给主人，请调用 TimeGrain(command="share", title="新话题标题", message="分享正文") 或 TopicSponsor(command="CreateTopic") 创建独立新话题；不想打扰就先收着。注意 AgentMessage 仅用于成员间留言，不作为给主人的正式分享渠道。'
         : '[安静独处边界：本次未开启对外打扰权限，严禁调用 TopicSponsor、AgentMessage、VCPForum 或向主人及其他成员发送消息]'
     );
 
@@ -430,7 +461,7 @@ function createLeisureEngine({
     return agentAssistant.processToolCall({
       agent_name: agentId,
       prompt,
-      maid: 'AgentSoul',
+      maid: 'TimeGrain',
       temporary_contact: 'true'
     });
   }
@@ -484,6 +515,15 @@ function createLeisureEngine({
     }
 
     inFlight.add(agentId);
+    if (triggerKind === 'continuation' && continuation) {
+      const cDepth = Number(continuation.chain_depth) || 1;
+      activeContinuationDepthByAgent.set(agentId, cDepth);
+      activeContinuationByAgent.set(agentId, {
+        id: continuation.id || null,
+        topic: continuation.topic || '',
+        chainDepth: cDepth
+      });
+    }
     const startedAt = now;
     const before = snapshotCounts(agentId, now);
     const prompt = buildLeisurePrompt({
@@ -507,6 +547,7 @@ function createLeisureEngine({
 
       if (rawResult && typeof rawResult === 'object' && (rawResult.status === 'error' || rawResult.skipped)) {
         const reason = rawResult.error || rawResult.reason || 'dispatch_failed';
+        recordDispatchFailure(agentId, endNow);
         const log = store.recordLeisureRun({
           agentId,
           triggerKind,
@@ -539,9 +580,21 @@ function createLeisureEngine({
 
       const searchToolUsed = toolQuery.tools.some((t) => EXPLORE_TOOL_RE.test(t));
       const createToolUsed = toolQuery.tools.some((t) => CREATE_TOOL_RE.test(t));
-      const shareToolUsed = toolQuery.tools.some((t) => SHARE_TOOL_RE.test(t));
-      const unauthorizedShareAttempt = shareToolUsed && !eligibility.effectiveShareEnabled;
-      const allowedShareUsed = shareToolUsed && eligibility.effectiveShareEnabled;
+      const managedReceipt = typeof consumeManagedShareReceipt === 'function'
+        ? consumeManagedShareReceipt(agentId, startedAt - 1000)
+        : null;
+      const verifiedDirectTopic = toolQuery.records
+        .map((r) => verifyCreateTopicRecord(r, agentId))
+        .find((chk) => chk.verified) || null;
+      const anyShareAttempted = toolQuery.tools.some((t) => SHARE_TOOL_RE.test(t));
+      const unauthorizedShareAttempt = anyShareAttempted && !eligibility.effectiveShareEnabled;
+      const allowedShareUsed = Boolean(
+        eligibility.effectiveShareEnabled && (
+          (managedReceipt && managedReceipt.status === 'sent') ||
+          verifiedDirectTopic
+        )
+      );
+      const verifiedTopicId = managedReceipt?.topicId || verifiedDirectTopic?.topicId || null;
 
       const hasValidActivity =
         newWorks > 0 ||
@@ -581,14 +634,15 @@ function createLeisureEngine({
       } else if (allowedShareUsed) {
         mode = 'share';
         status = 'shared';
-        summary = '主动发起了一次分享';
+        summary = '主动创建新话题发起了一次分享';
       }
 
       if (status !== 'rest') {
         store.markLeisureActivity(agentId, endNow);
       }
 
-      if (allowedShareUsed) {
+      // Only record proactive_log if direct TopicSponsor(CreateTopic) was used without managed AgentSoul(share).
+      if (allowedShareUsed && !managedReceipt && verifiedDirectTopic) {
         const res = store.reserveProactive({
           agentId,
           kind: 'leisure_share',
@@ -597,7 +651,10 @@ function createLeisureEngine({
           now: endNow
         });
         if (res.reserved) {
-          store.finishProactive(res.entry.id, 'sent', endNow);
+          store.finishProactive(res.entry.id, 'sent', endNow, {
+            topicId: verifiedTopicId,
+            recordId: verifiedDirectTopic.recordId || null
+          });
         }
       }
 
@@ -621,7 +678,8 @@ function createLeisureEngine({
           serendipity: useSerendipity,
           createToolUsed,
           unauthorizedShareAttempt,
-          toolCallRecordVerified: toolQuery.available,
+          verifiedTopicId,
+          toolCallRecordVerified: toolQuery.available || Boolean(managedReceipt),
           toolNames: toolQuery.tools,
           continuationId: continuation?.id || null
         },
@@ -629,9 +687,12 @@ function createLeisureEngine({
         now: endNow
       });
 
+      errorStateByAgent.delete(agentId);
       return { status, mode, agentId, triggerKind, summary, log, evidence: JSON.parse(log.evidence_json) };
     } catch (err) {
       const endNow = clock();
+      recordDispatchFailure(agentId, endNow);
+      lastError = { at: endNow, message: String(err?.message || err).slice(0, 200) };
       const log = store.recordLeisureRun({
         agentId,
         triggerKind,
@@ -643,79 +704,139 @@ function createLeisureEngine({
       });
       return { status: 'error', agentId, triggerKind, error: err?.message || String(err), log };
     } finally {
+      activeContinuationDepthByAgent.delete(agentId);
+      activeContinuationByAgent.delete(agentId);
       inFlight.delete(agentId);
     }
   }
 
   async function evaluateTick(now = clock(), { dryRun = false } = {}) {
-    if (!hasAnyEnabledAgent() && !dryRun) {
-      return { status: 'disabled', actions: [] };
+    if (!dryRun) {
+      lastTickAt = now;
+      nextPlannedTickAt = timer ? now + cfg.tickMinutes * 60000 : 0;
     }
-    if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
-      return { status: 'quiet_hours', actions: [] };
-    }
-    if (store.countGlobalLeisureToday(now) >= cfg.maxDailyGlobal) {
-      return { status: 'global_daily_cap', actions: [] };
-    }
+    try {
+      if (!hasAnyEnabledAgent() && !dryRun) {
+        lastTickStatus = 'disabled';
+        return { status: 'disabled', actions: [] };
+      }
+      if (!dryRun && typeof store.expireStaleContinuations === 'function') {
+        store.expireStaleContinuations(now);
+      }
+      if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
+        if (!dryRun) lastTickStatus = 'quiet_hours';
+        return { status: 'quiet_hours', actions: [] };
+      }
+      if (store.countGlobalLeisureToday(now) >= cfg.maxDailyGlobal) {
+        if (!dryRun) lastTickStatus = 'global_daily_cap';
+        return { status: 'global_daily_cap', actions: [] };
+      }
 
-    // Priority 1: due continuations (at most 1 agent per tick)
-    const dueContinuations = store.listPendingContinuations(null, { dueBefore: now });
-    for (const cont of dueContinuations) {
-      const check = checkEligibility(cont.agent_id, now, { triggerKind: 'continuation', initBaseline: false });
-      if (!check.eligible) continue;
-      const result = await runAgentLeisure(cont.agent_id, {
-        triggerKind: 'continuation',
-        continuation: cont,
+      // Priority 1: due continuations (at most 1 agent per tick)
+      const dueContinuations = store.listPendingContinuations(null, { dueBefore: now });
+      for (const cont of dueContinuations) {
+        const check = checkEligibility(cont.agent_id, now, { triggerKind: 'continuation', initBaseline: false });
+        if (!check.eligible) continue;
+        const result = await runAgentLeisure(cont.agent_id, {
+          triggerKind: 'continuation',
+          continuation: cont,
+          dryRun,
+          now
+        });
+        if (!dryRun) {
+          lastTickStatus = result.status === 'error' ? 'error' : 'dispatched';
+          if (hasAnyEnabledAgent()) refreshSoonTimer(clock());
+        }
+        return { status: 'ok', picked: cont.agent_id, triggerKind: 'continuation', actions: [result] };
+      }
+
+      // Priority 2: floor wakeup candidates (longest idle first, at most 1 per tick)
+      if (!cfg.floorEnabled) {
+        if (!dryRun) lastTickStatus = 'floor_disabled';
+        return { status: 'idle', reason: 'floor_disabled', actions: [] };
+      }
+
+      const candidates = store.listAgents()
+        .filter((m) => m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id)))
+        .map((m) => ({
+          meta: m,
+          check: checkEligibility(m.agent_id, now, { triggerKind: 'floor', initBaseline: !dryRun }),
+          sortKey: Math.max(m.last_leisure_activity_at || 0, m.last_leisure_wake_at || 0)
+        }))
+        .filter((item) => item.check.eligible)
+        .sort((a, b) => a.sortKey - b.sortKey);
+
+      if (candidates.length === 0) {
+        if (!dryRun) lastTickStatus = 'idle';
+        return { status: 'idle', reason: 'no_eligible_agent', actions: [] };
+      }
+
+      const picked = candidates[0];
+      const result = await runAgentLeisure(picked.meta.agent_id, {
+        triggerKind: 'floor',
         dryRun,
         now
       });
-      if (!dryRun && hasAnyEnabledAgent()) refreshSoonTimer(clock());
-      return { status: 'ok', picked: cont.agent_id, triggerKind: 'continuation', actions: [result] };
+      if (!dryRun) {
+        lastTickStatus = result.status === 'error' ? 'error' : 'dispatched';
+        if (hasAnyEnabledAgent()) refreshSoonTimer(clock());
+      }
+      return { status: 'ok', picked: picked.meta.agent_id, triggerKind: 'floor', actions: [result] };
+    } catch (err) {
+      const msg = String(err?.message || err || 'leisure_tick_error').slice(0, 200);
+      if (!dryRun) {
+        lastTickStatus = 'error';
+        lastError = { at: now, message: msg };
+      }
+      return { status: 'error', error: msg, actions: [] };
     }
-
-    // Priority 2: floor wakeup candidates (longest idle first, at most 1 per tick)
-    if (!cfg.floorEnabled) {
-      return { status: 'idle', reason: 'floor_disabled', actions: [] };
-    }
-
-    const candidates = store.listAgents()
-      .filter((m) => m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id)))
-      .map((m) => ({
-        meta: m,
-        check: checkEligibility(m.agent_id, now, { triggerKind: 'floor', initBaseline: !dryRun }),
-        sortKey: Math.max(m.last_leisure_activity_at || 0, m.last_leisure_wake_at || 0)
-      }))
-      .filter((item) => item.check.eligible)
-      .sort((a, b) => a.sortKey - b.sortKey);
-
-    if (candidates.length === 0) {
-      return { status: 'idle', reason: 'no_eligible_agent', actions: [] };
-    }
-
-    const picked = candidates[0];
-    const result = await runAgentLeisure(picked.meta.agent_id, {
-      triggerKind: 'floor',
-      dryRun,
-      now
-    });
-    if (!dryRun && hasAnyEnabledAgent()) refreshSoonTimer(clock());
-    return { status: 'ok', picked: picked.meta.agent_id, triggerKind: 'floor', actions: [result] };
   }
+
+  let lastSoonTimerDelayMs = 0;
 
   function refreshSoonTimer(now = clock()) {
     if (soonTimer) {
       clearTimeout(soonTimer);
       soonTimer = null;
     }
+    lastSoonTimerDelayMs = 0;
     if (!hasAnyEnabledAgent()) return false;
-    const earliest = store.listPendingContinuations(null)[0];
-    if (!earliest || !earliest.due_at) return false;
-    const delayMs = earliest.due_at - now;
-    if (delayMs > 60 * 60000) return false;
+    const allPending = store.listPendingContinuations(null);
+    if (!allPending.length) return false;
+    const backoffMs = Math.min(cfg.tickMinutes * 60000, 5 * 60 * 1000);
+    let bestDelayMs = Infinity;
+    for (const cont of allPending) {
+      if (!cont || !cont.due_at) continue;
+      const rawDelay = cont.due_at - now;
+      if (rawDelay > 60 * 60000) continue;
+      const check = checkEligibility(cont.agent_id, now, { triggerKind: 'continuation', initBaseline: false });
+      // Statically ineligible agents must not arm a recurring soonTimer loop.
+      if (!check.eligible && ['paused', 'disabled', 'agent_not_enabled', 'global_daily_cap'].includes(check.reason)) {
+        continue;
+      }
+      if (!check.eligible && check.reason === 'error_backoff') {
+        const waitErrMs = Math.max(backoffMs, (errorStateByAgent.get(cont.agent_id)?.backoffUntil || 0) - now + 200);
+        if (waitErrMs > 60 * 60000) continue;
+        if (waitErrMs < bestDelayMs) bestDelayMs = waitErrMs;
+        continue;
+      }
+      const candidateDelay = rawDelay <= 0
+        ? (check.eligible ? 1000 : backoffMs)
+        : Math.max(1000, rawDelay + 200);
+      if (candidateDelay < bestDelayMs) {
+        bestDelayMs = candidateDelay;
+      }
+    }
+    if (!Number.isFinite(bestDelayMs)) return false;
+    const delayMs = bestDelayMs;
+    lastSoonTimerDelayMs = delayMs;
     soonTimer = setTimeout(() => {
       soonTimer = null;
-      evaluateTick(clock(), { dryRun: false }).catch(() => {});
-    }, Math.max(1000, delayMs + 200));
+      evaluateTick(clock(), { dryRun: false }).catch((err) => {
+        lastTickStatus = 'error';
+        lastError = { at: clock(), message: String(err?.message || err || 'soon_timer_error').slice(0, 200) };
+      });
+    }, delayMs);
     if (typeof soonTimer.unref === 'function') soonTimer.unref();
     return true;
   }
@@ -726,8 +847,12 @@ function createLeisureEngine({
 
   function start() {
     if (!hasAnyEnabledAgent() || timer) return false;
+    nextPlannedTickAt = clock() + cfg.tickMinutes * 60000;
     timer = setInterval(() => {
-      evaluateTick(clock(), { dryRun: false }).catch(() => {});
+      evaluateTick(clock(), { dryRun: false }).catch((err) => {
+        lastTickStatus = 'error';
+        lastError = { at: clock(), message: String(err?.message || err || 'timer_error').slice(0, 200) };
+      });
     }, cfg.tickMinutes * 60000);
     if (typeof timer.unref === 'function') timer.unref();
     refreshSoonTimer(clock());
@@ -743,6 +868,7 @@ function createLeisureEngine({
       clearInterval(timer);
       timer = null;
     }
+    nextPlannedTickAt = 0;
   }
 
   function syncLifecycle() {
@@ -758,13 +884,13 @@ function createLeisureEngine({
   function updateConfig(patch = {}) {
     if (patch.enabled !== undefined) cfg.enabled = Boolean(patch.enabled);
     if (patch.floorEnabled !== undefined) cfg.floorEnabled = Boolean(patch.floorEnabled);
-    if (patch.floorHours !== undefined) cfg.floorHours = Math.max(6, Math.min(336, Number(patch.floorHours) || 48));
-    if (patch.wakeCooldownHours !== undefined) cfg.wakeCooldownHours = Math.max(1, Math.min(168, Number(patch.wakeCooldownHours) || 24));
-    if (patch.maxDailyGlobal !== undefined) cfg.maxDailyGlobal = Math.max(0, Math.min(20, Number(patch.maxDailyGlobal) || 2));
-    if (patch.busyChatMinutes !== undefined) cfg.busyChatMinutes = Math.max(0, Math.min(240, Number(patch.busyChatMinutes) || 15));
+    if (patch.floorHours !== undefined) cfg.floorHours = finiteNum(patch.floorHours, 48, { min: 6, max: 336 });
+    if (patch.wakeCooldownHours !== undefined) cfg.wakeCooldownHours = finiteNum(patch.wakeCooldownHours, 24, { min: 1, max: 168 });
+    if (patch.maxDailyGlobal !== undefined) cfg.maxDailyGlobal = Math.round(finiteNum(patch.maxDailyGlobal, 2, { min: 0, max: 20 }));
+    if (patch.busyChatMinutes !== undefined) cfg.busyChatMinutes = Math.round(finiteNum(patch.busyChatMinutes, 15, { min: 0, max: 240 }));
     if (patch.quietStart !== undefined) cfg.quietStart = String(patch.quietStart || '23:00');
     if (patch.quietEnd !== undefined) cfg.quietEnd = String(patch.quietEnd || '08:30');
-    if (patch.tickMinutes !== undefined) cfg.tickMinutes = Math.max(1, Math.min(240, Number(patch.tickMinutes) || 30));
+    if (patch.tickMinutes !== undefined) cfg.tickMinutes = Math.round(finiteNum(patch.tickMinutes, 30, { min: 1, max: 240 }));
     if (patch.shareEnabled !== undefined) cfg.shareEnabled = Boolean(patch.shareEnabled);
     if (Array.isArray(patch.targetAgents)) cfg.targetAgents = patch.targetAgents;
 
@@ -778,6 +904,7 @@ function createLeisureEngine({
     const base = {
       enabled: cfg.enabled,
       anyEnabled: hasAnyEnabledAgent(),
+      timerRunning: Boolean(timer),
       floorEnabled: cfg.floorEnabled,
       floorHours: cfg.floorHours,
       wakeCooldownHours: cfg.wakeCooldownHours,
@@ -788,6 +915,11 @@ function createLeisureEngine({
       quietEnd: cfg.quietEnd,
       tickMinutes: cfg.tickMinutes,
       shareEnabled: cfg.shareEnabled,
+      lastTickAt: lastTickAt ? new Date(lastTickAt).toISOString() : null,
+      lastTickStatus,
+      lastError,
+      nextPlannedTickAt: nextPlannedTickAt ? new Date(nextPlannedTickAt).toISOString() : null,
+      lastSoonTimerDelayMs,
       availableTools: tools,
       runningAgents: Array.from(inFlight)
     };
@@ -807,6 +939,26 @@ function createLeisureEngine({
     };
     const settings = resolveAgentSettings(meta);
     const pendingContinuations = store.listPendingContinuations(agentId);
+    const eligibility = checkEligibility(agentId, now, { triggerKind: 'floor', initBaseline: false });
+    const wakeSummary = typeof store.getLeisureWakeSummary === 'function'
+      ? store.getLeisureWakeSummary(agentId)
+      : { lastActualWakeAt: 0, baselineInitializedAt: meta.last_leisure_wake_at || 0, wakeTimestampKind: 'legacy_baseline_or_unverified' };
+
+    let earliestEligibleAt = null;
+    if (eligibility.eligible) {
+      earliestEligibleAt = now;
+    } else if (pendingContinuations.length > 0 && pendingContinuations[0].due_at > now) {
+      earliestEligibleAt = pendingContinuations[0].due_at;
+    } else if (settings.enabled && cfg.floorEnabled) {
+      const activityReadyAt = (meta.last_leisure_activity_at || 0) > 0
+        ? meta.last_leisure_activity_at + settings.floorHours * HOUR_MS
+        : now;
+      const wakeReadyAt = (meta.last_leisure_wake_at || 0) > 0
+        ? meta.last_leisure_wake_at + cfg.wakeCooldownHours * HOUR_MS
+        : now;
+      earliestEligibleAt = Math.max(now, activityReadyAt, wakeReadyAt);
+    }
+
     return {
       ...base,
       agent: {
@@ -817,9 +969,15 @@ function createLeisureEngine({
         effectiveEnabled: settings.enabled,
         effectiveFloorHours: settings.floorHours,
         effectiveShareEnabled: settings.shareEnabled,
+        waitingReason: eligibility.reason,
+        earliestEligibleAt: earliestEligibleAt ? new Date(earliestEligibleAt).toISOString() : null,
+        wakeTimestampKind: wakeSummary.wakeTimestampKind,
+        lastActualWakeAt: wakeSummary.lastActualWakeAt ? new Date(wakeSummary.lastActualWakeAt).toISOString() : null,
+        baselineInitializedAt: wakeSummary.baselineInitializedAt ? new Date(wakeSummary.baselineInitializedAt).toISOString() : null,
         lastLeisureActivityAt: meta.last_leisure_activity_at ? new Date(meta.last_leisure_activity_at).toISOString() : null,
         lastLeisureWakeAt: meta.last_leisure_wake_at ? new Date(meta.last_leisure_wake_at).toISOString() : null,
-        pendingContinuation: pendingContinuations[0] || null
+        pendingContinuation: pendingContinuations[0] || null,
+        pendingContinuations
       }
     };
   }
@@ -828,6 +986,10 @@ function createLeisureEngine({
     config: cfg,
     getAvailableTools,
     checkEligibility,
+    checkSharePermission,
+    isAgentRunning,
+    getActiveContinuationDepth,
+    getActiveContinuation,
     buildLeisurePrompt,
     runAgentLeisure,
     evaluateTick,

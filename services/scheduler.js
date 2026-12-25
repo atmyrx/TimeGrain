@@ -32,17 +32,47 @@ function dateKey(now) {
   return `${y}-${m}-${day}`;
 }
 
+function finiteNum(value, fallback, { min = -Infinity, max = Infinity } = {}) {
+  if (value === undefined || value === null || typeof value === 'boolean' || String(value).trim() === '') {
+    return Math.max(min, Math.min(max, fallback));
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return Math.max(min, Math.min(max, fallback));
+  return Math.max(min, Math.min(max, n));
+}
+
+function normalizeDispatchOutcome(raw) {
+  if (raw === true) return { status: 'sent', delivered: true, topicId: null, recordId: null, error: null };
+  if (raw === false || raw === null || raw === undefined) {
+    return { status: 'skipped', delivered: false, topicId: null, recordId: null, error: null };
+  }
+  if (typeof raw === 'object') {
+    const st = String(raw.status || (raw.delivered ? 'sent' : 'skipped')).toLowerCase();
+    const safeStatus = ['sent', 'skipped', 'deferred', 'failed', 'unknown'].includes(st) ? st : 'unknown';
+    return {
+      status: safeStatus,
+      delivered: safeStatus === 'sent',
+      topicId: raw.topicId || null,
+      recordId: raw.recordId || null,
+      error: raw.error || null
+    };
+  }
+  return { status: 'skipped', delivered: false, topicId: null, recordId: null, error: null };
+}
+
 /**
  * Unified proactive rhythm scheduler for R5 (Echo / Share / Spark / Heartbeat).
  * Principles:
  * - Never punishes silence.
  * - Shares a global daily budget across all agents.
- * - Respects quiet hours, per-agent cooldown, paused flag, and idempotent dedup_key.
+ * - Respects quiet hours, busy chat avoidance, per-agent cooldown, paused flag, and idempotent dedup_key.
+ * - Formal proactive contacts uniformly create a fresh topic via TopicSponsor -> CreateTopic (D09 / R22).
  */
 function createScheduler({
   store,
   config = {},
   dispatcher = null,
+  onProactiveSent = null,
   clock = Date.now,
   rng = Math.random
 } = {}) {
@@ -50,20 +80,44 @@ function createScheduler({
     enabled: Boolean(config.enabled),
     quietStart: config.quietStart || '23:00',
     quietEnd: config.quietEnd || '08:30',
-    maxDailyGlobal: Math.max(0, Number(config.maxDailyGlobal ?? 3)),
-    maxPerTick: Math.max(1, Number(config.maxPerTick ?? config.maxDailyGlobal ?? 3)),
-    agentCooldownHours: Math.max(1, Number(config.agentCooldownHours ?? 6)),
-    sparkProbability: Math.max(0, Math.min(1, Number(config.sparkProbability ?? 0.25))),
-    tickIntervalMs: Math.max(60000, Number(config.tickIntervalMs ?? 30 * 60000)),
+    maxDailyGlobal: Math.round(finiteNum(config.maxDailyGlobal, 3, { min: 0, max: 50 })),
+    maxPerTick: Math.round(finiteNum(config.maxPerTick ?? config.maxDailyGlobal, 3, { min: 1, max: 20 })),
+    agentCooldownHours: finiteNum(config.agentCooldownHours, 6, { min: 0, max: 168 }),
+    busyChatMinutes: Math.round(finiteNum(config.busyChatMinutes, 15, { min: 0, max: 240 })),
+    sparkProbability: finiteNum(config.sparkProbability, 0.25, { min: 0, max: 1 }),
+    tickIntervalMs: Math.round(finiteNum(config.tickIntervalMs, 30 * 60000, { min: 60000 })),
     targetAgents: Array.isArray(config.targetAgents) ? config.targetAgents : []
   };
 
   const pendingSparks = new Map();
+  const inFlightReservations = new Map();
   let timer = null;
+  let lastTickAt = 0;
+  let lastTickStatus = 'never';
+  let lastError = null;
+  let nextPlannedTickAt = 0;
 
   function queueSpark(agentId, cue = '') {
     if (!agentId) return;
     pendingSparks.set(agentId, String(cue || '').trim());
+  }
+
+  function resolveShareDedupKey(agentId, work, now) {
+    if (typeof store.hasUnresolvedProactiveForRef === 'function' && store.hasUnresolvedProactiveForRef(agentId, 'share', work.id)) {
+      return null;
+    }
+    const baseKey = `share:${agentId}:${work.id}:v${work.version || 1}`;
+    const legacyKey = `share:${agentId}:${work.id}`;
+    const getInfo = (k) => (typeof store.getProactiveDedupInfo === 'function' ? store.getProactiveDedupInfo(k) : null);
+    const isUsed = (k) => typeof store.hasProactiveDedup === 'function' && store.hasProactiveDedup(k);
+    if (isUsed(legacyKey)) return null;
+    const baseInfo = getInfo(baseKey);
+    if (!baseInfo) return baseKey;
+    if (baseInfo.status === 'failed' && now - baseInfo.created_at >= 6 * HOUR_MS) {
+      const retryKey = `${baseKey}:retry1`;
+      if (!isUsed(retryKey)) return retryKey;
+    }
+    return null;
   }
 
   function pickCandidate(agentMeta, now) {
@@ -86,20 +140,26 @@ function createScheduler({
         refId: dueEcho.id,
         dedupKey: `echo:${agentId}:${dueEcho.id}`,
         summary: `约定的事到了合适时机：${dueEcho.title}`,
-        prompt: `[EchoTrigger] 之前约好要接着聊的「${dueEcho.title}」现在时间到了。如果觉得眼下合适，可以轻声提一下；若不合适就安静跳过。`
+        prompt: `[EchoTrigger] 之前约好要接着聊的「${dueEcho.title}」${dueEcho.summary ? `（背景：${dueEcho.summary}）` : ''}现在时间到了。正式发起交流时请开一个独立新话题，并在开头自然交代一句旧约定背景，不必让对方翻找原话题；若眼下不合适就安静跳过。`
       };
     }
 
-    // 2. Share: real unshared completed original work/artifact (excludes idea / draft / collection / already used)
+    // 2. Share: real unshared verified completed original work/artifact
     const unsharedWorks = store.listWorks(agentId, { shareableOnly: true });
-    const work = unsharedWorks.find((w) => !isUsed(`share:${agentId}:${w.id}`));
-    if (work) {
+    for (const rawWork of unsharedWorks) {
+      const work = typeof store.reverifyWork === 'function'
+        ? store.reverifyWork(agentId, rawWork.id, now)
+        : rawWork;
+      if (!work || work.verified !== 1 || work.shared_at !== null) continue;
+      const dedupKey = resolveShareDedupKey(agentId, work, now);
+      if (!dedupKey) continue;
       return {
         kind: 'share',
         refId: work.id,
-        dedupKey: `share:${agentId}:${work.id}`,
+        workVersion: work.version || 1,
+        dedupKey,
         summary: `有真实新作品未分享：${work.title}`,
-        prompt: `[ShareTrigger] 你最近完成了「${work.title}」${work.summary ? `（${work.summary}）` : ''}。如果觉得值得给主人看看，就自然分享；不想打扰也可以先收着。`
+        prompt: `[ShareTrigger] 你最近完成了「${work.title}」${work.summary ? `（${work.summary}）` : ''}。如果觉得值得给主人看看，就开一个独立新话题自然分享（传 workId="${work.id}"）；不想打扰也可以先收着。`
       };
     }
 
@@ -113,7 +173,7 @@ function createScheduler({
           refId: cue || null,
           dedupKey: sparkKey,
           summary: cue ? `灵光线索：${cue}` : '事件触发灵光',
-          prompt: `[SparkTrigger] 你刚冒出一个念头${cue ? `（关于：${cue}）` : ''}。翻翻日记或感兴趣的话题，真有想聊的就找主人说两句，没啥可说就安静跳过。`
+          prompt: `[SparkTrigger] 你刚冒出一个念头${cue ? `（关于：${cue}）` : ''}。翻翻日记或感兴趣的话题，真有想聊的就开一个独立新话题说两句，没啥可说就安静跳过。`
         };
       }
       pendingSparks.delete(agentId);
@@ -128,7 +188,7 @@ function createScheduler({
         refId: activeInterests[0].id,
         dedupKey: randSparkKey,
         summary: `兴趣灵光：${topic}`,
-        prompt: `[SparkTrigger] 闲下来突然想到自己最近在琢磨的「${topic}」。若真有新想法或发现，可以自然跟主人分享；没有灵感就什么都不做。`
+        prompt: `[SparkTrigger] 闲下来突然想到自己最近在琢磨的「${topic}」。若真有新想法或发现，可以开一个独立新话题自然跟主人分享；没有灵感就什么都不做。`
       };
     }
 
@@ -142,52 +202,115 @@ function createScheduler({
         refId: null,
         dedupKey: heartbeatKey,
         summary: `距上次交流已约 ${hours} 小时`,
-        prompt: `[HeartbeatTrigger] 距上次交流已经过了约 ${hours} 小时。不是打卡任务，也不需要猜对方为什么没回；如果单纯想轻轻打个招呼或分享点日常，就说一句，没有就算了。`
+        prompt: `[HeartbeatTrigger] 距上次交流已经过了约 ${hours} 小时。不是打卡任务，也不需要猜对方为什么没回；如果单纯想轻轻打个招呼或分享点日常，就开一个独立新话题说一句，没有就算了。`
       };
     }
 
     return null;
   }
 
-  async function evaluateTick(now = clock(), { dryRun = false } = {}) {
+  function getInFlightReservation(agentId) {
+    return inFlightReservations.get(agentId) || null;
+  }
+
+  function markInFlightConsumed(agentId) {
+    const entry = inFlightReservations.get(agentId);
+    if (entry) entry.consumed = true;
+  }
+
+  function checkShareGate(agentId, now = clock(), { ignoreInFlight = false } = {}) {
+    const meta = store.getMeta(agentId);
+    if (meta && meta.paused === 1) return { allowed: false, reason: 'paused' };
+    if (!cfg.enabled) return { allowed: false, reason: 'proactive_disabled' };
+    if (cfg.targetAgents.length > 0 && !cfg.targetAgents.includes(agentId)) {
+      return { allowed: false, reason: 'agent_not_enabled' };
+    }
     if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
-      return { status: 'quiet_hours', actions: [] };
+      return { allowed: false, reason: 'quiet_hours' };
     }
-
-    if (!dryRun && typeof store.expireStaleProactive === 'function') {
-      store.expireStaleProactive(now);
+    if (cfg.busyChatMinutes > 0 && (meta?.last_user_at || 0) > 0 && now - meta.last_user_at < cfg.busyChatMinutes * 60000) {
+      return { allowed: false, reason: 'busy_chat' };
     }
-
-    const usedToday = store.countGlobalProactiveToday(now);
-    let remaining = cfg.maxDailyGlobal - usedToday;
-    if (remaining <= 0) {
-      return { status: 'global_budget_exhausted', usedToday, actions: [] };
-    }
-    let tickRemaining = Math.min(remaining, cfg.maxPerTick);
-
     const cooldownMs = cfg.agentCooldownHours * HOUR_MS;
-    const allAgents = store.listAgents().filter((m) =>
-      m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id))
-    );
+    if (cooldownMs > 0 && (meta?.last_proactive_at || 0) > 0 && now - meta.last_proactive_at < cooldownMs) {
+      return { allowed: false, reason: 'agent_cooldown' };
+    }
+    const rawUsed = store.countGlobalProactiveToday(now);
+    const usedToday = (ignoreInFlight && inFlightReservations.has(agentId)) ? Math.max(0, rawUsed - 1) : rawUsed;
+    if (usedToday >= cfg.maxDailyGlobal) {
+      return { allowed: false, reason: 'global_budget_exhausted', usedToday, maxDailyGlobal: cfg.maxDailyGlobal };
+    }
+    return { allowed: true, reason: 'ready', remainingBudget: cfg.maxDailyGlobal - usedToday, usedToday };
+  }
 
-    const actions = [];
-    for (const meta of allAgents) {
-      if (remaining <= 0 || tickRemaining <= 0) break;
-      if (meta.last_proactive_at > 0 && now - meta.last_proactive_at < cooldownMs) {
-        continue;
+  async function evaluateTick(now = clock(), { dryRun = false } = {}) {
+    if (!dryRun) {
+      lastTickAt = now;
+      nextPlannedTickAt = timer ? now + cfg.tickIntervalMs : 0;
+    }
+    try {
+      if (isInQuietHours(now, cfg.quietStart, cfg.quietEnd)) {
+        if (!dryRun) lastTickStatus = 'quiet_hours';
+        return { status: 'quiet_hours', actions: [] };
       }
 
-      const candidate = pickCandidate(meta, now);
-      if (!candidate) continue;
-
-      if (dryRun) {
-        actions.push({ agentId: meta.agent_id, ...candidate, status: 'dry_run' });
-        remaining--;
-        tickRemaining--;
-        continue;
+      if (!dryRun && typeof store.expireStaleProactive === 'function') {
+        store.expireStaleProactive(now);
       }
 
-      if (!dispatcher) {
+      const usedToday = store.countGlobalProactiveToday(now);
+      let remaining = cfg.maxDailyGlobal - usedToday;
+      if (remaining <= 0) {
+        if (!dryRun) lastTickStatus = 'global_budget_exhausted';
+        return { status: 'global_budget_exhausted', usedToday, actions: [] };
+      }
+      let tickRemaining = Math.min(remaining, cfg.maxPerTick);
+
+      const cooldownMs = cfg.agentCooldownHours * HOUR_MS;
+      const busyMs = cfg.busyChatMinutes * 60000;
+      // Fair ordering: least-recently-proactive agent first (deterministic tie-break by agent_id).
+      const allAgents = store.listAgents()
+        .filter((m) => m.paused === 0 && (cfg.targetAgents.length === 0 || cfg.targetAgents.includes(m.agent_id)))
+        .sort((a, b) => ((a.last_proactive_at || 0) - (b.last_proactive_at || 0)) || (String(a.agent_id) < String(b.agent_id) ? -1 : String(a.agent_id) > String(b.agent_id) ? 1 : 0));
+
+      const actions = [];
+      for (const meta of allAgents) {
+        if (remaining <= 0 || tickRemaining <= 0) break;
+        if (busyMs > 0 && meta.last_user_at > 0 && now - meta.last_user_at < busyMs) {
+          continue;
+        }
+        if (cooldownMs > 0 && meta.last_proactive_at > 0 && now - meta.last_proactive_at < cooldownMs) {
+          continue;
+        }
+
+        const candidate = pickCandidate(meta, now);
+        if (!candidate) continue;
+
+        if (dryRun) {
+          actions.push({ agentId: meta.agent_id, ...candidate, status: 'dry_run' });
+          remaining--;
+          tickRemaining--;
+          continue;
+        }
+
+        if (!dispatcher) {
+          const res = store.reserveProactive({
+            agentId: meta.agent_id,
+            kind: candidate.kind,
+            dedupKey: candidate.dedupKey,
+            refId: candidate.refId,
+            summary: candidate.summary,
+            now
+          });
+          if (!res.reserved) continue;
+          store.finishProactive(res.entry.id, 'simulated', now);
+          if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
+          actions.push({ agentId: meta.agent_id, ...candidate, status: 'simulated' });
+          remaining--;
+          tickRemaining--;
+          continue;
+        }
+
         const res = store.reserveProactive({
           agentId: meta.agent_id,
           kind: candidate.kind,
@@ -197,53 +320,79 @@ function createScheduler({
           now
         });
         if (!res.reserved) continue;
-        store.finishProactive(res.entry.id, 'simulated', now);
-        if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
-        actions.push({ agentId: meta.agent_id, ...candidate, status: 'simulated' });
-        remaining--;
-        tickRemaining--;
-        continue;
-      }
 
-      const res = store.reserveProactive({
-        agentId: meta.agent_id,
-        kind: candidate.kind,
-        dedupKey: candidate.dedupKey,
-        refId: candidate.refId,
-        summary: candidate.summary,
-        now
-      });
-      if (!res.reserved) continue;
-
-      try {
-        const delivered = await dispatcher({ agentId: meta.agent_id, ...candidate });
-        const finalStatus = delivered ? 'sent' : 'skipped';
-        store.finishProactive(res.entry.id, finalStatus, now);
-        if (delivered && candidate.kind === 'share' && candidate.refId) {
-          store.markWorkShared(meta.agent_id, candidate.refId, now);
-        }
-        if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
-        actions.push({ agentId: meta.agent_id, ...candidate, status: finalStatus });
-        if (delivered) {
+        inFlightReservations.set(meta.agent_id, {
+          entryId: res.entry.id,
+          kind: candidate.kind,
+          refId: candidate.refId || null,
+          dedupKey: candidate.dedupKey,
+          workVersion: candidate.workVersion || null,
+          consumed: false
+        });
+        try {
+          const rawOutcome = await dispatcher({ agentId: meta.agent_id, ...candidate });
+          const outcome = normalizeDispatchOutcome(rawOutcome);
+          store.finishProactive(res.entry.id, outcome.status, now, {
+            topicId: outcome.topicId,
+            recordId: outcome.recordId,
+            error: outcome.error
+          });
+          if (outcome.status === 'sent') {
+            if (candidate.kind === 'share' && candidate.refId) {
+              store.markWorkShared(meta.agent_id, candidate.refId, now, { expectedVersion: candidate.workVersion });
+            }
+            if (typeof onProactiveSent === 'function') {
+              try { onProactiveSent({ agentId: meta.agent_id, kind: candidate.kind }); } catch { /* ignore hook err */ }
+            }
+          }
+          if (candidate.kind === 'spark') pendingSparks.delete(meta.agent_id);
+          actions.push({
+            agentId: meta.agent_id,
+            ...candidate,
+            status: outcome.status,
+            topicId: outcome.topicId || null,
+            recordId: outcome.recordId || null,
+            error: outcome.error || null
+          });
+          if (outcome.status === 'sent' || outcome.status === 'unknown') {
+            remaining--;
+            tickRemaining--;
+          }
+        } catch (err) {
+          const errMsg = String(err?.message || err || 'dispatch_exception').slice(0, 200);
+          lastError = { at: clock(), message: errMsg };
+          // Mark unknown so we never blindly spam-retry the same trigger.
+          store.finishProactive(res.entry.id, 'unknown', now, { error: errMsg });
+          actions.push({ agentId: meta.agent_id, ...candidate, status: 'unknown', error: errMsg });
           remaining--;
           tickRemaining--;
+        } finally {
+          inFlightReservations.delete(meta.agent_id);
         }
-      } catch {
-        // Mark unknown so we never blindly spam-retry the same trigger.
-        store.finishProactive(res.entry.id, 'unknown', now);
-        actions.push({ agentId: meta.agent_id, ...candidate, status: 'unknown' });
-        remaining--;
-        tickRemaining--;
       }
-    }
 
-    return { status: 'ok', usedToday: store.countGlobalProactiveToday(now), actions };
+      if (!dryRun) {
+        lastTickStatus = actions.length > 0 ? 'dispatched' : 'idle';
+      }
+      return { status: 'ok', usedToday: store.countGlobalProactiveToday(now), actions };
+    } catch (err) {
+      const errMsg = String(err?.message || err || 'scheduler_tick_error').slice(0, 200);
+      if (!dryRun) {
+        lastTickStatus = 'error';
+        lastError = { at: now, message: errMsg };
+      }
+      return { status: 'error', error: errMsg, actions: [] };
+    }
   }
 
   function start() {
     if (!cfg.enabled || timer) return false;
+    nextPlannedTickAt = clock() + cfg.tickIntervalMs;
     timer = setInterval(() => {
-      evaluateTick(clock(), { dryRun: false }).catch(() => {});
+      evaluateTick(clock(), { dryRun: false }).catch((err) => {
+        lastTickStatus = 'error';
+        lastError = { at: clock(), message: String(err?.message || err || 'timer_error').slice(0, 200) };
+      });
     }, cfg.tickIntervalMs);
     if (typeof timer.unref === 'function') timer.unref();
     return true;
@@ -254,9 +403,58 @@ function createScheduler({
       clearInterval(timer);
       timer = null;
     }
+    nextPlannedTickAt = 0;
   }
 
-  return { config: cfg, queueSpark, evaluateTick, start, stop, isInQuietHours };
+  function updateConfig(patch = {}) {
+    if (patch.enabled !== undefined) cfg.enabled = Boolean(patch.enabled);
+    if (patch.quietStart !== undefined) cfg.quietStart = String(patch.quietStart || '23:00');
+    if (patch.quietEnd !== undefined) cfg.quietEnd = String(patch.quietEnd || '08:30');
+    if (patch.maxDailyGlobal !== undefined) cfg.maxDailyGlobal = Math.round(finiteNum(patch.maxDailyGlobal, 3, { min: 0, max: 50 }));
+    if (patch.maxPerTick !== undefined) cfg.maxPerTick = Math.round(finiteNum(patch.maxPerTick, 1, { min: 1, max: 20 }));
+    if (patch.agentCooldownHours !== undefined) cfg.agentCooldownHours = finiteNum(patch.agentCooldownHours, 6, { min: 0, max: 168 });
+    if (patch.busyChatMinutes !== undefined) cfg.busyChatMinutes = Math.round(finiteNum(patch.busyChatMinutes, 15, { min: 0, max: 240 }));
+    if (patch.sparkProbability !== undefined) cfg.sparkProbability = finiteNum(patch.sparkProbability, 0.25, { min: 0, max: 1 });
+    if (patch.tickIntervalMs !== undefined) cfg.tickIntervalMs = Math.round(finiteNum(patch.tickIntervalMs, 30 * 60000, { min: 60000 }));
+    if (Array.isArray(patch.targetAgents)) cfg.targetAgents = patch.targetAgents;
+    stop();
+    if (cfg.enabled) start();
+    return { ...cfg };
+  }
+
+  function getStatus(agentId = null, now = clock()) {
+    const base = {
+      enabled: cfg.enabled,
+      timerRunning: Boolean(timer),
+      quietStart: cfg.quietStart,
+      quietEnd: cfg.quietEnd,
+      maxDailyGlobal: cfg.maxDailyGlobal,
+      maxPerTick: cfg.maxPerTick,
+      agentCooldownHours: cfg.agentCooldownHours,
+      busyChatMinutes: cfg.busyChatMinutes,
+      usedToday: store.countGlobalProactiveToday(now),
+      lastTickAt: lastTickAt ? new Date(lastTickAt).toISOString() : null,
+      lastTickStatus,
+      lastError,
+      nextPlannedTickAt: nextPlannedTickAt ? new Date(nextPlannedTickAt).toISOString() : null
+    };
+    if (!agentId) return base;
+    return { ...base, agentGate: checkShareGate(agentId, now) };
+  }
+
+  return {
+    config: cfg,
+    queueSpark,
+    getInFlightReservation,
+    markInFlightConsumed,
+    checkShareGate,
+    evaluateTick,
+    start,
+    stop,
+    updateConfig,
+    getStatus,
+    isInQuietHours
+  };
 }
 
-module.exports = { createScheduler, isInQuietHours };
+module.exports = { createScheduler, isInQuietHours, finiteNum };

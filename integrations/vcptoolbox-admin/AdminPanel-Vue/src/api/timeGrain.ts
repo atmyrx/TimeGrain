@@ -54,6 +54,7 @@ export interface LeisureLogRow {
 export interface LeisureStatus {
   enabled: boolean;
   anyEnabled?: boolean;
+  timerRunning?: boolean;
   floorEnabled: boolean;
   floorHours: number;
   wakeCooldownHours?: number;
@@ -64,6 +65,10 @@ export interface LeisureStatus {
   quietEnd?: string;
   tickMinutes?: number;
   shareEnabled?: boolean;
+  lastTickAt?: string | null;
+  lastTickStatus?: string;
+  lastError?: { at: number; message: string } | null;
+  nextPlannedTickAt?: string | null;
   availableTools: LeisureToolInfo[];
   runningAgents?: string[];
   agent?: {
@@ -74,9 +79,15 @@ export interface LeisureStatus {
     effectiveEnabled: boolean;
     effectiveFloorHours: number;
     effectiveShareEnabled: boolean;
+    waitingReason?: string;
+    earliestEligibleAt?: string | null;
+    wakeTimestampKind?: string;
+    lastActualWakeAt?: string | null;
+    baselineInitializedAt?: string | null;
     lastLeisureActivityAt: string | null;
     lastLeisureWakeAt: string | null;
     pendingContinuation: LeisureContinuationRow | null;
+    pendingContinuations?: LeisureContinuationRow[];
   };
 }
 
@@ -133,17 +144,22 @@ export interface SoulAffectView {
   intensity: number;
   stage: "active" | "echo";
   status: string;
+  startedAt?: number | null;
+  updatedAt?: number | null;
+  source?: string;
 }
 
 export interface SoulAffectRawRow {
   id: string;
   agent_id: string;
+  conversation_id?: string;
   kind: string;
   mood_label: string;
   reason: string;
   initial_strength: number;
   half_life_ms: number;
   started_at: number;
+  updated_at?: number;
   status: string;
   residual_factor: number;
   valence: number;
@@ -165,6 +181,10 @@ export interface SoulFactRow {
   effective_at: number | null;
   created_at: number;
   updated_at: number;
+  topicGroup?: string | null;
+  domainLabel?: string;
+  isOperationalLog?: boolean;
+  siblingCount?: number;
 }
 
 export interface SoulThreadRow {
@@ -364,6 +384,76 @@ export interface CandidateAgentItem {
   hasActivityFootprint?: boolean;
 }
 
+export interface ExperienceAuditCleanupCandidate {
+  id: string;
+  scene: string;
+  status: string;
+  triggerCue: string;
+  guidance: string;
+  evidenceNote: string;
+  supportCount: number;
+  reason: string;
+  suggestedAction: "retire_operational";
+}
+
+export interface ExperienceAuditGroupMember {
+  id: string;
+  scene: string;
+  status: string;
+  triggerCue: string;
+  guidance: string;
+  evidenceNote: string;
+  supportCount: number;
+}
+
+export interface ExperienceAuditConsolidationGroup {
+  keepId: string;
+  memberIds: string[];
+  members: ExperienceAuditGroupMember[];
+  candidateGuidance: string;
+  candidateTriggerCue: string;
+  combinedEvidenceNotes: string;
+  conservativelyVerifiedSupportCount: number;
+}
+
+export interface ExperienceAuditConflict {
+  aId: string;
+  bId: string;
+  aGuidance: string;
+  bGuidance: string;
+  reason: string;
+}
+
+export interface ExperienceAuditPreviewResponse {
+  status: string;
+  agentId: string;
+  readOnly: boolean;
+  total: number;
+  counts: {
+    activeHabits: number;
+    formingPrinciples: number;
+    operationalNoise: number;
+    retiredHistory: number;
+    cleanupCandidates: number;
+    consolidationGroups: number;
+    potentialConflicts: number;
+  };
+  cleanupCandidates: ExperienceAuditCleanupCandidate[];
+  consolidationGroups: ExperienceAuditConsolidationGroup[];
+  potentialConflicts: ExperienceAuditConflict[];
+}
+
+export interface ExperienceAuditApplyPayload {
+  kind: "retire_operational" | "consolidate_group";
+  id?: string;
+  targetIds?: string[];
+  keepId?: string;
+  memberIds?: string[];
+  candidateGuidance?: string;
+  candidateTriggerCue?: string;
+  note?: string;
+}
+
 export interface LeisureRunResponse {
   status: string;
   resultStatus?: string;
@@ -387,31 +477,160 @@ export interface LeisureRunResponse {
   };
 }
 
-const BASE = "/admin_api/agent-soul-v8";
+export interface RecallDiagnosticTraceItem {
+  id: string;
+  key?: string;
+  category: string;
+  scope: string;
+  topicGroup: string | null;
+  isTemp: boolean;
+  isOperationalLog: boolean;
+  lex: number;
+  sem: number | null;
+  fused: number;
+  channel: string;
+  ragTopicCueHit: boolean;
+  associationSource: string | null;
+  rank: number;
+  selected: boolean;
+  absorbedInto: string | null;
+  dropReason: string | null;
+}
+
+export interface RecallDiagnoseResponse {
+  status: string;
+  readOnly: boolean;
+  scene: string;
+  budget: number;
+  usedChars: number;
+  charCount: number;
+  text: string;
+  includedKeys: string[];
+  queryCleanup: {
+    rawLength: number;
+    cleanLength: number;
+    strippedWrappers: string[];
+    searchQuery: string;
+  };
+  vectorPrep: {
+    mode: string;
+    elapsedMs: number;
+    queryVectorReady: boolean;
+    queryVectorSource: string;
+    totalCandidates: number;
+    cachedBefore: number;
+    readyAfter: number;
+    warmedCount: number;
+    batchesIssued: number;
+  };
+  ragCollaboration: {
+    hasExplicitRagBlocks: boolean;
+    ragBlockCount: number;
+    ragTopicGroups: string[];
+  };
+  renderedFactCount: number;
+  coveredFactCount: number;
+  coveredFactIds: string[];
+  conflictCount: number;
+  trace: RecallDiagnosticTraceItem[];
+}
+
+export interface RecallDiagnosticSummary {
+  requestId: string;
+  timestamp: number;
+  conversationId: string;
+  conversationIdSource: string;
+  isGenuineUserTurn: boolean;
+  scene: string;
+  rawQueryLength: number;
+  cleanQueryLength: number;
+  strippedWrappers: string[];
+  vectorPrep: RecallDiagnoseResponse["vectorPrep"];
+  ragCollaboration: RecallDiagnoseResponse["ragCollaboration"];
+  candidateCount: number;
+  renderedFactCount: number;
+  coveredFactCount: number;
+  groupedCount: number;
+  conflictCount: number;
+  usedChars: number;
+  budget: number;
+  trace: RecallDiagnosticTraceItem[];
+}
+
+const BASE = "/admin_api/time-grain";
+const LEGACY_BASE = "/admin_api/agent-soul-v8";
 
 function enc(name: string): string {
   return encodeURIComponent(name);
 }
 
-function get<T>(url: string, signal?: AbortSignal): Promise<T> {
-  return requestWithUi<T>(
-    { url, method: "GET", timeoutMs: 10000, retry: { maxRetries: 0 }, headers: { "Cache-Control": "no-cache" }, signal },
-    { showLoader: false, suppressErrorMessage: true },
-  );
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { status?: number; statusCode?: number; response?: { status?: number }; message?: string };
+  const code = e.status ?? e.statusCode ?? e.response?.status;
+  return code === 404 || /\b404\b|not found/i.test(String(e.message || ""));
 }
 
-function send<T>(method: "POST" | "PATCH" | "DELETE", url: string, body?: unknown): Promise<T> {
-  return requestWithUi<T>(
-    { url, method, body, timeoutMs: 15000, retry: { maxRetries: 0 } },
-    { showLoader: false, suppressErrorMessage: true },
-  );
+async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
+  try {
+    return await requestWithUi<T>(
+      { url, method: "GET", timeoutMs: 10000, retry: { maxRetries: 0 }, headers: { "Cache-Control": "no-cache" }, signal },
+      { showLoader: false, suppressErrorMessage: true },
+    );
+  } catch (err) {
+    if (url.startsWith(BASE) && isNotFoundError(err)) {
+      const legacyUrl = `${LEGACY_BASE}${url.slice(BASE.length)}`;
+      return requestWithUi<T>(
+        { url: legacyUrl, method: "GET", timeoutMs: 10000, retry: { maxRetries: 0 }, headers: { "Cache-Control": "no-cache" }, signal },
+        { showLoader: false, suppressErrorMessage: true },
+      );
+    }
+    throw err;
+  }
 }
 
-export const agentSoulV8Api = {
+async function send<T>(method: "POST" | "PATCH" | "DELETE", url: string, body?: unknown): Promise<T> {
+  try {
+    return await requestWithUi<T>(
+      { url, method, body, timeoutMs: 15000, retry: { maxRetries: 0 } },
+      { showLoader: false, suppressErrorMessage: true },
+    );
+  } catch (err) {
+    if (url.startsWith(BASE) && isNotFoundError(err)) {
+      const legacyUrl = `${LEGACY_BASE}${url.slice(BASE.length)}`;
+      return requestWithUi<T>(
+        { url: legacyUrl, method, body, timeoutMs: 15000, retry: { maxRetries: 0 } },
+        { showLoader: false, suppressErrorMessage: true },
+      );
+    }
+    throw err;
+  }
+}
+
+function normalizeConfigKeys(raw: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k.startsWith("AGENTSOUL_")) {
+      out[`TIMEGRAIN_${k.slice("AGENTSOUL_".length)}`] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k.startsWith("AGENTSOUL_")) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export const timeGrainApi = {
   getOverview: (signal?: AbortSignal) => get<OverviewResponse>(`${BASE}/overview`, signal),
   getAgent: (name: string, signal?: AbortSignal) => get<AgentDetailResponse>(`${BASE}/agent/${enc(name)}`, signal),
   getContextPreview: (name: string, scene: "casual" | "technical") =>
-    get<{ status: string; text: string; scene: string; charCount: number; budget?: number }>(`${BASE}/context/${enc(name)}?scene=${scene}`),
+    get<{ status: string; text: string; scene: string; charCount: number; budget?: number; renderedFactCount?: number; coveredFactCount?: number; recallDiagnostics?: RecallDiagnosticSummary[] }>(`${BASE}/context/${enc(name)}?scene=${scene}`),
+  getRecallDiagnostics: (name: string, limit = 10) =>
+    get<{ status: string; live: boolean; items: RecallDiagnosticSummary[] }>(`${BASE}/agent/${enc(name)}/recall-diagnostics?limit=${limit}`),
+  diagnoseRecall: (name: string, payload: { queryText: string; scene?: "" | "casual" | "technical"; systemText?: string }) =>
+    send<RecallDiagnoseResponse>("POST", `${BASE}/context/${enc(name)}/diagnose`, payload),
 
   getCandidates: () => get<{ status: string; enabledAgents: string[]; candidates: CandidateAgentItem[] }>(`${BASE}/candidates`),
   onboardAgent: (agentName: string, insertSlot = true) =>
@@ -419,9 +638,32 @@ export const agentSoulV8Api = {
   offboardAgent: (agentName: string, removeSlot = true) =>
     send<{ status: string; agentName: string; slotRemoved: boolean; enabledUpdated: boolean }>("POST", `${BASE}/offboard`, { agentName, removeSlot }),
 
-  getConfig: () => get<{ status: string; config: Record<string, string> }>(`${BASE}/config`),
-  saveConfig: (config: Record<string, string>) =>
-    send<{ status: string; config: Record<string, string>; liveApplied: boolean }>("POST", `${BASE}/config`, { config }),
+  getConfig: async () => {
+    const res = await get<{ status: string; config: Record<string, string> }>(`${BASE}/config`);
+    return { ...res, config: normalizeConfigKeys(res.config) };
+  },
+  saveConfig: async (config: Record<string, string>) => {
+    try {
+      const res = await requestWithUi<{ status: string; config: Record<string, string>; liveApplied: boolean }>(
+        { url: `${BASE}/config`, method: "POST", body: { config }, timeoutMs: 15000, retry: { maxRetries: 0 } },
+        { showLoader: false, suppressErrorMessage: true },
+      );
+      return { ...res, config: normalizeConfigKeys(res.config) };
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        const legacyConfig: Record<string, string> = {};
+        for (const [k, v] of Object.entries(config)) {
+          legacyConfig[k.startsWith("TIMEGRAIN_") ? `AGENTSOUL_${k.slice("TIMEGRAIN_".length)}` : k] = v;
+        }
+        const res = await requestWithUi<{ status: string; config: Record<string, string>; liveApplied: boolean }>(
+          { url: `${LEGACY_BASE}/config`, method: "POST", body: { config: legacyConfig }, timeoutMs: 15000, retry: { maxRetries: 0 } },
+          { showLoader: false, suppressErrorMessage: true },
+        );
+        return { ...res, config: normalizeConfigKeys(res.config) };
+      }
+      throw err;
+    }
+  },
 
   runLeisure: (name: string, dryRun = false, force = true, serendipity?: boolean) =>
     send<LeisureRunResponse>("POST", `${BASE}/agent/${enc(name)}/leisure/run`, {
@@ -437,8 +679,18 @@ export const agentSoulV8Api = {
   resolveAffect: (name: string, id: string, action: "resolve" | "reappraise" = "resolve") =>
     send("PATCH", `${BASE}/agent/${enc(name)}/affect/${enc(id)}`, { action }),
 
-  saveFact: (name: string, payload: { category: string; key: string; value: string; scope: string; protected?: boolean }) =>
-    send("POST", `${BASE}/agent/${enc(name)}/fact`, payload),
+  saveFact: (
+    name: string,
+    payload: {
+      category: string;
+      key: string;
+      value: string;
+      scope: string;
+      mode?: "auto" | "append" | "replace";
+      temporaryHours?: number | null;
+      protected?: boolean;
+    },
+  ) => send("POST", `${BASE}/agent/${enc(name)}/fact`, payload),
   deleteFact: (name: string, id: string, hard = false) =>
     send("DELETE", `${BASE}/agent/${enc(name)}/fact/${enc(id)}${hard ? "?hard=true" : ""}`),
 
@@ -454,10 +706,18 @@ export const agentSoulV8Api = {
 
   addExperience: (name: string, payload: { scene: string; triggerCue: string; guidance: string; status?: string }) =>
     send("POST", `${BASE}/agent/${enc(name)}/experience`, payload),
-  updateExperience: (name: string, id: string, action: "promote" | "retire") =>
+  updateExperience: (name: string, id: string, action: "promote" | "retire" | "restore") =>
     send("PATCH", `${BASE}/agent/${enc(name)}/experience/${enc(id)}`, { action }),
   deleteExperience: (name: string, id: string) =>
     send("DELETE", `${BASE}/agent/${enc(name)}/experience/${enc(id)}`),
+  getExperienceAuditPreview: (name: string) =>
+    get<ExperienceAuditPreviewResponse>(`${BASE}/agent/${enc(name)}/experiences/audit-preview`),
+  applyExperienceAudit: (name: string, payload: ExperienceAuditApplyPayload) =>
+    send<{ status: string; kind: string; retiredIds?: string[]; keepId?: string }>(
+      "POST",
+      `${BASE}/agent/${enc(name)}/experiences/audit-apply`,
+      payload,
+    ),
 
   addInterest: (name: string, payload: { topic: string; question: string; progressNote: string; nextStep: string }) =>
     send("POST", `${BASE}/agent/${enc(name)}/interest`, payload),
@@ -503,3 +763,5 @@ export const agentSoulV8Api = {
     },
   ) => send("PATCH", `${BASE}/agent/${enc(name)}/settings`, payload),
 };
+
+export const agentSoulV8Api = timeGrainApi;

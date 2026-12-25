@@ -571,3 +571,150 @@ test('reflector accepts empty array JSON, paginates same-mtime diaries with comp
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('reflector drains heavy reasoning-model backlog via adaptive slicing, fast cooldown, resilient diary cursor, and projectAffects exposes timestamps/source', async () => {
+  const { getDiaryCursor } = require('../services/reflector');
+  const { projectAffects } = require('../core/affect');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asv8-reflect-backlog-'));
+  const oneRingDir = path.join(tmpDir, 'onering');
+  const dnDir = path.join(tmpDir, 'dn', '慈珩');
+  fs.mkdirSync(dnDir, { recursive: true });
+
+  const baseNow = Date.parse('2026-12-25T20:00:00+08:00');
+  const anchorTs = new Date(baseNow - 240 * 60000).toISOString().replace('T', ' ').slice(0, 19);
+  const msgRows = [{
+    agentName: '慈珩',
+    role: 'user',
+    senderName: '冬竹子',
+    frontendSource: 'Vchat',
+    content: '此前已消化的锚点消息',
+    timestamp: anchorTs
+  }];
+  for (let i = 1; i <= 36; i++) {
+    const minsAgo = 180 - i * 3;
+    const ts = new Date(baseNow - minsAgo * 60000).toISOString().replace('T', ' ').slice(0, 19);
+    msgRows.push({
+      agentName: '慈珩',
+      role: i % 2 === 1 ? 'user' : 'assistant',
+      senderName: i % 2 === 1 ? '冬竹子' : '慈珩',
+      frontendSource: 'Vchat',
+      content: `积压测试消息编号_${i}_内容摘要`,
+      timestamp: ts
+    });
+  }
+  createMockOneRingDb(path.join(oneRingDir, '慈珩.db'), msgRows);
+
+  for (let d = 1; d <= 6; d++) {
+    const file = path.join(dnDir, `2026-12-25-1${d}_00_00.txt`);
+    fs.writeFileSync(file, `积压测试日记_${d}_今天与冬竹子推进项目`, 'utf8');
+    const mt = Math.floor((baseNow - (120 - d * 10) * 60000) / 1000);
+    fs.utimesSync(file, mt, mt);
+  }
+
+  let now = baseNow;
+  const store = openSoulDb(':memory:', { clock: () => now });
+  // Simulate existing production cursor (last_reflect_msg_id = 1) before 36 new messages + 6 diaries piled up
+  store.recordReflection({
+    agentId: '慈珩',
+    triggerReason: 'idle',
+    model: 'mock-reasoning',
+    status: 'ok',
+    summary: '锚点基线',
+    lastReflectMsgId: 1,
+    advanceCursor: true,
+    now: baseNow - 180 * 60000
+  });
+  const seenMsgs = [];
+  const seenDiaries = [];
+  let overloadHits = 0;
+
+  try {
+    const reflector = createReflector({
+      store,
+      clock: () => now,
+      projectRoot: tmpDir,
+      oneRingDir,
+      dailyNoteRoot: path.join(tmpDir, 'dn'),
+      agentDir: path.join(tmpDir, 'ag'),
+      config: {
+        enabled: true,
+        model: 'mock-reasoning',
+        idleMinutes: 15,
+        cooldownMinutes: 30,
+        checkMinutes: 5,
+        errorBackoffMinutes: 20,
+        targetAgents: ['慈珩']
+      },
+      llmCaller: async ({ userPrompt }) => {
+        const msgIds = Array.from(userPrompt.matchAll(/积压测试消息编号_(\d+)_/g)).map((m) => Number(m[1]));
+        const diaryIds = Array.from(userPrompt.matchAll(/积压测试日记_(\d+)_/g)).map((m) => Number(m[1]));
+        if (msgIds.length > 6 || diaryIds.length > 1) {
+          overloadHits += 1;
+          throw new Error('The operation was aborted.');
+        }
+        seenMsgs.push(...msgIds);
+        seenDiaries.push(...diaryIds);
+        return JSON.stringify({ summary: `消化消息${msgIds.length}条与日记${diaryIds.length}篇` });
+      }
+    });
+
+    // First tick hits overload on normal batch, retries in-place with compact slice (<=6 msgs + 1 diary) and succeeds
+    const r1 = await reflector.tick();
+    assert.equal(r1.length, 1);
+    assert.equal(r1[0].status, 'ok');
+    assert.ok(overloadHits >= 1);
+    assert.ok(r1[0].inputMessages <= 6);
+    assert.equal(r1[0].inputDiaries, 1);
+    assert.equal(r1[0].applied.hasMoreMessages, true);
+    assert.equal(r1[0].applied.hasMoreDiaries, true);
+
+    // Resilience: 8 consecutive error logs must NOT hide the latest ok partial diary cursor
+    const savedCursor = getDiaryCursor(store, '慈珩', store.getMeta('慈珩'));
+    for (let e = 0; e < 8; e++) {
+      store.recordReflection({
+        agentId: '慈珩',
+        triggerReason: 'diary',
+        model: 'mock-reasoning',
+        status: 'error',
+        error: 'The operation was aborted.',
+        advanceCursor: false,
+        now: now + e * 1000
+      });
+    }
+    assert.deepEqual(getDiaryCursor(store, '慈珩', store.getMeta('慈珩')), savedCursor);
+
+    // Fast backlog-drain cooldown: 6 min later (<30m normal cooldown, >=5m checkMinutes) drains immediately
+    let rounds = 1;
+    while (rounds < 20) {
+      now += 6 * 60 * 1000;
+      const step = await reflector.tick();
+      if (step.length === 0) break;
+      assert.equal(step[0].status, 'ok');
+      rounds += 1;
+    }
+    assert.ok(rounds >= 6, `expected multiple drained slices, got ${rounds}`);
+    assert.deepEqual(seenMsgs, Array.from({ length: 36 }, (_, i) => i + 1));
+    assert.deepEqual(seenDiaries, [1, 2, 3, 4, 5, 6]);
+
+    // Once caught up, normal 30m cooldown resumes (5 min later -> cooldown)
+    now += 5 * 60 * 1000;
+    const afterCaughtUp = await reflector.reflectAgent('慈珩', { force: false });
+    assert.equal(afterCaughtUp.reason, 'cooldown');
+
+    // Verify projectAffects exposes startedAt, updatedAt, and source
+    const directAff = store.addAffect({ agentId: '慈珩', conversationId: 'default', mood: '温暖', reason: '直写', intensity: 0.7, now });
+    const refAff = store.addAffect({ agentId: '慈珩', conversationId: 'reflector', mood: '安心', reason: '反刍', intensity: 0.65, now });
+    const proj = projectAffects([directAff, refAff], now);
+    const pvDirect = proj.active.find((a) => a.id === directAff.id);
+    const pvRef = proj.active.find((a) => a.id === refAff.id);
+    assert.equal(pvDirect.source, 'direct');
+    assert.equal(pvDirect.startedAt, now);
+    assert.equal(pvDirect.updatedAt, now);
+    assert.equal(pvRef.source, 'reflector');
+    assert.equal(pvRef.startedAt, now);
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

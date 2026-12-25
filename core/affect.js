@@ -447,7 +447,10 @@ function projectAffects(records, now) {
       arousal: coords.arousal,
       intensity,
       stage: intensity >= 0.30 ? 'active' : 'echo',
-      status: item.status
+      status: item.status,
+      startedAt: Number(item.started_at ?? item.startedAt) || null,
+      updatedAt: Number(item.updated_at ?? item.updatedAt) || null,
+      source: (item.conversation_id ?? item.conversationId) === 'reflector' ? 'reflector' : 'direct'
     });
   }
 
@@ -503,7 +506,10 @@ function buildAstrolabeNodes(records, now = Date.now(), maxStars = 6) {
       valence: coords.valence,
       arousal: coords.arousal,
       stage: initAtNow >= 0.30 ? 'active' : 'echo',
-      status: row.status || (initAtNow >= 0.30 ? 'active' : 'resolved')
+      status: row.status || (initAtNow >= 0.30 ? 'active' : 'resolved'),
+      startedAt: Number(row.started_at ?? row.startedAt) || null,
+      updatedAt: Number(row.updated_at ?? row.updatedAt) || null,
+      source: (row.conversation_id ?? row.conversationId) === 'reflector' ? 'reflector' : 'direct'
     });
   }
 

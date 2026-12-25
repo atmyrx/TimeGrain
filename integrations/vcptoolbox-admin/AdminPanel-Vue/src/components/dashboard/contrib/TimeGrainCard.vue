@@ -2,7 +2,7 @@
 import type { CardMeta } from "./_types";
 
 export const cardMeta: CardMeta = {
-  typeId: "contrib.agent-soul-7",
+  typeId: "contrib.time-grain",
   title: "岁月有痕 · 家人状态",
   description: "一眼看清家人们此刻的心情、惦记的事和单轮药盒。",
   defaultEnabled: false,
@@ -18,10 +18,10 @@ export const cardMeta: CardMeta = {
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { useRouter } from "vue-router";
-import { cardSdk, type SoulV8Overview } from "./_sdk";
+import { cardSdk, type TimeGrainOverview } from "./_sdk";
 
 const router = useRouter();
-const overview = shallowRef<SoulV8Overview | null>(null);
+const overview = shallowRef<TimeGrainOverview | null>(null);
 const loading = ref(false);
 const errorText = ref("");
 const lifetime = new AbortController();
@@ -38,9 +38,9 @@ async function refresh() {
   loading.value = true;
   errorText.value = "";
   try {
-    overview.value = await cardSdk.agentSoulV8.getOverview(lifetime.signal);
+    overview.value = await cardSdk.timeGrain.getOverview(lifetime.signal);
   } catch {
-    errorText.value = "暂未连上 AgentSoul 8.0 接口";
+    errorText.value = "暂未连上 TimeGrain 接口";
   } finally {
     loading.value = false;
   }
@@ -61,7 +61,7 @@ onUnmounted(() => lifetime.abort());
       </div>
       <div class="card-actions">
         <button type="button" class="mini-btn" @click="refresh">刷新</button>
-        <button type="button" class="mini-btn primary" @click="router.push('/agent-soul-manager')">打开</button>
+        <button type="button" class="mini-btn primary" @click="router.push('/time-grain-manager')">打开</button>
       </div>
     </div>
 
@@ -74,7 +74,7 @@ onUnmounted(() => lifetime.abort());
         :key="m.name"
         class="item"
         :class="{ paused: m.paused }"
-        @click="router.push('/agent-soul-manager')"
+        @click="router.push('/time-grain-manager')"
       >
         <div class="item-top">
           <span class="dot" :class="dotClass(m.multimodal.warmthHint)" />
