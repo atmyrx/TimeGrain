@@ -1073,6 +1073,12 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
         status: 'trial',
         now
       });
+      if (!row || row.rejected) {
+        if (row?.reason === 'retired_conflict') {
+          applied.skippedRetiredExperiences = (applied.skippedRetiredExperiences || 0) + 1;
+        }
+        continue;
+      }
       if (existingExpIds.has(row.id)) {
         const prevCount = existingExpSupport.get(row.id) || 1;
         if (row.support_count > prevCount) {

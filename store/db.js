@@ -1539,9 +1539,41 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   function appendEvidenceNote(existing, extra) {
     const cleanExtra = String(extra || '').trim();
     const cleanExisting = String(existing || '').trim();
-    if (!cleanExtra || cleanExisting.includes(cleanExtra)) return cleanExisting;
-    const joined = [cleanExisting, cleanExtra].filter(Boolean).join('；');
-    return joined.length > 400 ? `${joined.slice(0, 399)}…` : joined;
+    if (!cleanExtra) return cleanExisting;
+    const tokenOrder = [];
+    const seenTokens = new Set();
+    const collectTokens = (text) => {
+      for (const tok of extractSourceTokens(text)) {
+        if (!seenTokens.has(tok)) {
+          seenTokens.add(tok);
+          tokenOrder.push(tok);
+        }
+      }
+    };
+    collectTokens(cleanExisting);
+    collectTokens(cleanExtra);
+    const keptTokens = tokenOrder.slice(-12);
+    const tokenSuffix = keptTokens.length > 0 ? keptTokens.map((t) => `[src:${t}]`).join(' ') : '';
+
+    const stripTokens = (text) => String(text || '').replace(/\[src:[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim();
+    const proseExisting = stripTokens(cleanExisting);
+    const proseExtra = stripTokens(cleanExtra);
+    const proseParts = [];
+    if (proseExisting) proseParts.push(proseExisting);
+    if (proseExtra && !proseExisting.includes(proseExtra)) proseParts.push(proseExtra);
+    const joinedProse = proseParts.join('；');
+
+    if (!tokenSuffix) {
+      return joinedProse.length > 400 ? `${joinedProse.slice(0, 399)}…` : joinedProse;
+    }
+    if (!joinedProse) {
+      return tokenSuffix;
+    }
+    const maxProseBudget = Math.max(80, 400 - tokenSuffix.length - 1);
+    const finalProse = joinedProse.length > maxProseBudget
+      ? `${joinedProse.slice(0, maxProseBudget - 1)}…`
+      : joinedProse;
+    return `${finalProse} ${tokenSuffix}`;
   }
 
   function supportExperience(agentId, expId, { evidenceNote = '', sourceKey = '', minIntervalMs = 2 * HOUR_MS, now = nowMs() } = {}) {
@@ -1606,6 +1638,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     sourceKey = '',
     status = 'trial',
     enforceAdmission = false,
+    allowResurrectRetired = false,
     minSupportIntervalMs = 2 * HOUR_MS,
     now = nowMs()
   }) {
@@ -1638,6 +1671,24 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
         now
       });
       return supported.experience;
+    }
+    if (!allowResurrectRetired) {
+      const retired = db.prepare("SELECT * FROM experiences WHERE agent_id = ? AND status = 'retired' ORDER BY updated_at DESC").all(agentId);
+      const retiredMatch = retired.find((row) => {
+        if (hasOppositeExperiencePolarity(row.behavior_guidance, cleanGuidance)) return false;
+        const sceneOk = row.scene === scene || row.scene === 'global' || scene === 'global';
+        if (!sceneOk) return false;
+        return guidanceSimilarity(row.behavior_guidance, cleanGuidance) >= 0.75;
+      });
+      if (retiredMatch) {
+        return {
+          rejected: true,
+          reason: 'retired_conflict',
+          retiredId: retiredMatch.id,
+          retiredGuidance: retiredMatch.behavior_guidance,
+          counterNote: retiredMatch.counter_note || ''
+        };
+      }
     }
     const id = makeId('exp');
     const storedNote = attachSourceToken(String(evidenceNote || '').slice(0, 1000), sourceKey).slice(0, 1200);

@@ -379,9 +379,18 @@ function createSoulToolHandler({
       guidance,
       evidenceNote: args.note || args.evidenceNote || args.reason || args.summary || '',
       sourceKey,
-      status: args.status === 'active' ? 'active' : 'trial',
+      status: 'trial',
       now
     });
+    if (row?.rejected) {
+      if (row.reason === 'retired_conflict') {
+        return fail('已存在相似的已撤回经验，默认禁止自动复活；如确认重新适用，请使用 action="restore" 显式恢复。', {
+          reason: row.reason,
+          retiredId: row.retiredId
+        });
+      }
+      return fail('经验未通过准入检查。', { reason: row.reason });
+    }
     store.markSoulWrite(agentId, now);
     return ok({ command: 'experience', action: 'added', id: row.id, status: row.status, scene: row.scene });
   }
