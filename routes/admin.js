@@ -794,7 +794,7 @@ function createTimeGrainRouter(options = {}) {
 
     return res.json({
       status: 'success',
-      version: '1.1.1',
+      version: '1.1.2',
       live,
       contextBudget: inspectData?.config?.budget || getConfiguredBudget(),
       globalProactiveToday: store.countGlobalProactiveToday(now),

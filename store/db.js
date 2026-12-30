@@ -1960,8 +1960,71 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   }
 
   // --- Proactive Log & Budget (R5 / P11 / P13) ---
-  function reserveProactive({ agentId, kind, dedupKey, refId = null, summary = '', now = nowMs() }) {
-    try {
+  function hasActiveReservedProactive(agentId, now = nowMs(), { staleMs = 15 * 60000, excludeId = null } = {}) {
+    if (!agentId) return false;
+    const cutoff = now - Math.max(60000, Number(staleMs) || 15 * 60000);
+    const row = excludeId
+      ? db.prepare(`
+          SELECT id FROM proactive_log
+          WHERE agent_id = ? AND status = 'reserved' AND created_at > ? AND id != ?
+          LIMIT 1
+        `).get(agentId, cutoff, excludeId)
+      : db.prepare(`
+          SELECT id FROM proactive_log
+          WHERE agent_id = ? AND status = 'reserved' AND created_at > ?
+          LIMIT 1
+        `).get(agentId, cutoff);
+    return Boolean(row);
+  }
+
+  function reserveProactive({
+    agentId,
+    kind,
+    dedupKey,
+    refId = null,
+    summary = '',
+    enforceSingleFlight = false,
+    excludeId = null,
+    cooldownMs = 0,
+    maxDailyGlobal = 0,
+    staleReservedMs = 15 * 60000,
+    now = nowMs()
+  }) {
+    const runReserve = db.transaction(() => {
+      if (enforceSingleFlight) {
+        const staleCutoff = now - Math.max(60000, Number(staleReservedMs) || 15 * 60000);
+        db.prepare(`
+          UPDATE proactive_log SET status = 'expired'
+          WHERE agent_id = ? AND status = 'reserved' AND created_at <= ?
+        `).run(agentId, staleCutoff);
+        const activeReserved = excludeId
+          ? db.prepare(`
+              SELECT id FROM proactive_log
+              WHERE agent_id = ? AND status = 'reserved' AND created_at > ? AND id != ?
+              LIMIT 1
+            `).get(agentId, staleCutoff, excludeId)
+          : db.prepare(`
+              SELECT id FROM proactive_log
+              WHERE agent_id = ? AND status = 'reserved' AND created_at > ?
+              LIMIT 1
+            `).get(agentId, staleCutoff);
+        if (activeReserved) {
+          return { reserved: false, reason: 'in_flight' };
+        }
+        if (cooldownMs > 0) {
+          const metaRow = db.prepare('SELECT last_proactive_at FROM agent_meta WHERE agent_id = ?').get(agentId);
+          const lastAt = Number(metaRow?.last_proactive_at || 0);
+          if (lastAt > 0 && now - lastAt < cooldownMs) {
+            return { reserved: false, reason: 'agent_cooldown' };
+          }
+        }
+        if (maxDailyGlobal > 0) {
+          const usedToday = countGlobalProactiveToday(now);
+          if (usedToday >= maxDailyGlobal) {
+            return { reserved: false, reason: 'global_budget_exhausted' };
+          }
+        }
+      }
       const id = makeId('pro');
       const cleanSummary = stripReservedProactiveTags(summary).slice(0, 240);
       db.prepare(`
@@ -1969,6 +2032,9 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
         VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, NULL)
       `).run(id, agentId, kind, dedupKey, refId, cleanSummary, now);
       return { reserved: true, entry: db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id) };
+    });
+    try {
+      return runReserve();
     } catch (err) {
       if (String(err.message || '').includes('UNIQUE constraint')) {
         return { reserved: false, reason: 'duplicate' };
@@ -2452,6 +2518,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     markWorkShared,
     listWorks,
     reserveProactive,
+    hasActiveReservedProactive,
     finishProactive,
     getProactiveLogById,
     listProactiveLogs,

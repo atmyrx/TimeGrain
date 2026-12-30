@@ -188,14 +188,22 @@ function loadEnvFile(envPath) {
 
 const QUIET_SKIP_RE = /\[\[QuietSkip\]\]/i;
 
-function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther = null } = {}) {
-  if (reservationId && chk?.runId && chk.runId === reservationId) return true;
-  if (chk?.sourceNode === 'TimeGrain') {
-    if (typeof isClaimedByOther === 'function' && isClaimedByOther(chk, 'proactive', reservationId)) {
-      return false;
-    }
-    return true;
+function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther = null, expectedTopicName = '', expectedMessage = '' } = {}) {
+  // Explicit runId conflict ALWAYS rejects first (even if sourceNode === 'TimeGrain').
+  if (reservationId && chk?.runId && chk.runId !== reservationId) {
+    return false;
   }
+  if (typeof isClaimedByOther === 'function' && isClaimedByOther(chk, 'proactive', reservationId)) {
+    return false;
+  }
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  if (expectedTopicName && chk?.topicName && chk.topicName !== expectedTopicName) {
+    return false;
+  }
+  if (expectedMessage && chk?.initialMessage && norm(chk.initialMessage) !== norm(expectedMessage)) {
+    return false;
+  }
+  if (reservationId && chk?.runId && chk.runId === reservationId) return true;
   if (result && typeof result === 'object') {
     const ids = [];
     if (result.recordId) ids.push(String(result.recordId).trim());
@@ -209,6 +217,15 @@ function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther
     if (rec?.id && ids.includes(String(rec.id).trim())) return true;
     const directTopic = String(result.topicId || result.topic_id || '').trim();
     if (directTopic && chk?.topicId && directTopic === chk.topicId) return true;
+  }
+  if (chk?.sourceNode === 'TimeGrain' && !chk?.runId) {
+    if (expectedTopicName || expectedMessage) {
+      return Boolean(
+        (!expectedTopicName || chk?.topicName === expectedTopicName) &&
+        (!expectedMessage || (chk?.initialMessage && norm(chk.initialMessage) === norm(expectedMessage)))
+      );
+    }
+    return true;
   }
   return false;
 }
@@ -265,6 +282,8 @@ function createVcpAgentDispatcher(
       };
     }
 
+    const structuredHint = extractCreateTopicBlock(text);
+
     // Priority 2: Inspect host TopicSponsor records (including failed/running to explain evidence accurately)
     const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
     const toolQuery = queryHostToolCallRecords(recStore, {
@@ -286,9 +305,16 @@ function createVcpAgentDispatcher(
         if (chk.verified && typeof isShareClaimedByOther === 'function' && isShareClaimedByOther(chk, 'proactive', ownerId)) {
           continue;
         }
+        if (chk.verified && ownerId && chk.runId && chk.runId !== ownerId) {
+          continue;
+        }
         sawTopicAttempt = true;
         if (chk.verified) {
-          if (hasDirectRunBinding(result, rec, chk, ownerId, { isClaimedByOther: isShareClaimedByOther })) {
+          if (hasDirectRunBinding(result, rec, chk, ownerId, {
+            isClaimedByOther: isShareClaimedByOther,
+            expectedTopicName: structuredHint?.topicName || '',
+            expectedMessage: structuredHint?.initialMessage || ''
+          })) {
             return {
               status: 'sent',
               delivered: true,
@@ -745,7 +771,7 @@ function createTimeGrainPlugin(options = {}) {
     console.log(
       `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledSpec.mode === 'none' ? 'none' : enabledSpec.mode === 'list' ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
     );
-    return { status: 'initialized', version: '1.1.1' };
+    return { status: 'initialized', version: '1.1.2' };
   }
 
   async function processMessages(messages, requestConfig = {}) {
@@ -1341,7 +1367,7 @@ function createTimeGrainPlugin(options = {}) {
   function inspect() {
     return {
       initialized,
-      version: '1.1.1',
+      version: '1.1.2',
       hasContextBridge: Boolean(memoryBridge?.hasContextBridge),
       hasSemanticBridge: Boolean(memoryBridge?.hasSemanticBridge),
       config: { ...runtimeConfig },
@@ -1451,7 +1477,7 @@ function createTimeGrainPlugin(options = {}) {
 
     return {
       status: 'success',
-      version: '1.1.1',
+      version: '1.1.2',
       timestamp: new Date(now).toISOString(),
       agents,
       focus
