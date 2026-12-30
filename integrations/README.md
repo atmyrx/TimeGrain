@@ -1,6 +1,6 @@
-# TimeGrain 1.0.0 · 配套集成说明
+# TimeGrain 1.1.0 · 配套集成说明
 
-本目录收录了 **TimeGrain 1.0.0 · 岁月有痕** 的两项可选配套组件，帮助你在不同宿主环境中按需启用可视化管理面板与侧栏心境伴侣。
+本目录收录了 **TimeGrain 1.1.0 · 岁月有痕** 的两项可选配套组件，帮助你在不同宿主环境中按需启用一屏融合三维星冕可视化管理面板与同源真三维侧栏心境伴侣。
 
 > 若仅需核心人格连续性、心境衰减与成长记录能力，只需安装仓库根目录的核心插件即可（已内置 `routes/admin.js` 管理路由与 `configSchema` 配置表单，受 VCPToolBox 中央插件开关统一管制）；本目录内容均为**可选**界面扩展。
 
@@ -41,36 +41,46 @@
    ```
 
 2. 重启或刷新 VCPChat 客户端。如需随时停用，可在 **VCP 插件管理器 → Renderer 渲染层插件** 中关闭（会自动重命名为 `plugin-manifest.json.block`）；若合入 VCPChat 主仓库且上游要求默认关闭，在对应 PR 中改为 `.block` 即可。
-3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 TimeGrain 1.0.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/timegrain/status` 拉取状态，并在不可用时自动隐藏。
-4. 插件同时向官方 `window.VCPContributions.commands` 注册 `timegrain.open-cockpit` 命令（卸载时自动注销）。
+3. 确认 VCPChat 设置中的服务端地址（`vcpServerUrl`）与 API Key（`vcpApiKey`）指向已启用 TimeGrain 1.1.0 的 VCPToolBox；插件会优先通过只读接口 `GET /v1/timegrain/status` 拉取状态，并在不可用时自动隐藏。
+4. 插件同时向官方 `window.VCPContributions.commands` 注册 `timegrain.open-cockpit` 快捷命令（直达完整管理端，卸载时自动注销），并监听官方 `onChatCoreFinished` 回调自动刷新状态。
 
 ### 功能亮点
 
-- 右侧栏内联全息心域星盘，支持 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷预览。
-- 点击左上角光球或星盘右下角「星舱」可在窗内展开双栏全息星舱，支持切换成员与一键跳转管理端。
+- 折叠态紧凑心境名牌内置迷你三维旋转五线谱心律徽章与实时流光心电条，点击底部屋里脉搏条可临时预览其他成员。
+- 点击名牌就地展开与管理端同源的 **真三维双股五线谱星仪**（自动兼容 2.5D Canvas 降级），支持拖拽旋转、`[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷推演、未完事项与纪念日提醒；收起或隐藏时主动释放 WebGL 上下文，零闲置显存。
 
 ---
 
 ## 3. VCPToolBox 管理面板（AdminPanel-Vue）
 
-若你希望在 VCPToolBox 后端控制中心使用完整的 8 页签可视化管理端与 24 小时星轨推演，可按以下步骤集成 `vcptoolbox-admin/`。
+若你希望在 VCPToolBox 后端控制中心使用完整的一屏融合三维双股五线谱浑天星冕、全家岁月画卷、12 项个人状态抽屉与 24 小时星轨推演，可按以下步骤集成 `vcptoolbox-admin/`。
 
 ### 3.1 复制前端页面文件
 
-核心插件已自带管理端后端路由 `routes/admin.js`（通过官方 4 参数 `registerRoutes` 动态挂载），**无需再向 `VCPToolBox/routes/admin/` 复制文件，也无需修改 `routes/adminPanelRoutes.js`**。仅需按需复制 Vue 管理页面：
+核心插件已自带管理端后端路由 `routes/admin.js`（通过官方 4 参数 `registerRoutes` 动态挂载），**无需再向 `VCPToolBox/routes/admin/` 复制文件，也无需修改 `routes/adminPanelRoutes.js`**。仅需按需复制 Vue 管理页面与模块化特性目录：
 
 ```text
 integrations/vcptoolbox-admin/AdminPanel-Vue/src/api/timeGrain.ts
   → VCPToolBox/AdminPanel-Vue/src/api/timeGrain.ts
 
-integrations/vcptoolbox-admin/AdminPanel-Vue/src/features/timeGrain/TimeGrainPagination.vue
-  → VCPToolBox/AdminPanel-Vue/src/features/timeGrain/TimeGrainPagination.vue
+integrations/vcptoolbox-admin/AdminPanel-Vue/src/features/timeGrain/
+  → VCPToolBox/AdminPanel-Vue/src/features/timeGrain/
+    (含 armillaryEngine.ts、jadeCore.ts、TimeGrainArmillaryCockpit.vue、
+     TimeGrainFootprintsPanel.vue、TimeGrainMemoryBond.vue、
+     TimeGrainExperienceCard.vue、TimeGrainLifeGallery.vue、
+     TimeGrainEngineDrawer.vue、TimeGrainPagination.vue、
+     timeGrainShared.ts、timeGrainShared.css)
 
 integrations/vcptoolbox-admin/AdminPanel-Vue/src/views/TimeGrainManager.vue
   → VCPToolBox/AdminPanel-Vue/src/views/TimeGrainManager.vue
 
 integrations/vcptoolbox-admin/AdminPanel-Vue/src/components/dashboard/contrib/TimeGrainCard.vue
   → VCPToolBox/AdminPanel-Vue/src/components/dashboard/contrib/TimeGrainCard.vue
+
+(可选单元测试)
+integrations/vcptoolbox-admin/AdminPanel-Vue/tests/timeGrainArmillaryV3.test.ts
+integrations/vcptoolbox-admin/AdminPanel-Vue/tests/timeGrainArmillaryV4.test.ts
+  → VCPToolBox/AdminPanel-Vue/tests/
 ```
 
 ### 3.2 注册前端路由入口
